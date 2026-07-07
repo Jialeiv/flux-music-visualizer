@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FLUX · 音乐流体可视化</title>
+<style>
+  :root{--txt:#eef0ff;--dim:#8890b4;--card:rgba(14,16,30,.6);--line:rgba(150,150,210,.18);--accent:#c07bff;
+    --sans:"Avenir Next","PingFang SC","Helvetica Neue",sans-serif}
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:#000;color:var(--txt);font-family:var(--sans)}
+  canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+  /* 3D(几何)模式画布:叠在流体画布之上,用透明度切换,流体在下层继续静默运行 */
+  #c3d{z-index:1;opacity:0;pointer-events:none;transition:opacity .45s}
+  body.m3d #c3d{opacity:1;pointer-events:auto}
+  /* 音乐世界(Animusic 风格)同样用 three.js,共用 c3d 画布 */
+  body.mworld #c3d{opacity:1;pointer-events:auto}
+  /* 形态相关控件的显隐:几何模式隐藏流体专属滑块,显示 3D 专属滑块 */
+  .geo-only,.world-only{display:none}
+  body.m3d .fluid-only{display:none}
+  body.m3d .geo-only{display:block}
+  body.mworld .fluid-only,body.mworld .geo-only{display:none}
+  body.mworld .world-only{display:block}
+  /* 音乐世界:底部声部栏 / 左下音名 / 状态行(仅该形态可见,呼应参考图) */
+  .wbar{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:10;display:none;gap:10px;
+    font-family:"SF Mono","JetBrains Mono",ui-monospace,monospace}
+  body.mworld .wbar{display:flex}
+  .wstem{background:rgba(10,12,22,.5);border:1px solid rgba(150,160,210,.28);border-radius:12px;
+    padding:11px 22px;font-size:13px;letter-spacing:4px;color:var(--dim);cursor:pointer;
+    backdrop-filter:blur(8px);transition:.18s;font-weight:500}
+  .wstem:hover{color:#cfd6ff;border-color:rgba(150,160,210,.5)}
+  .wstem.on{color:#eaf0ff;border-color:#aab4ff;box-shadow:0 0 0 1px #aab4ff,0 0 18px rgba(140,160,255,.35)}
+  .wnote{position:fixed;left:26px;bottom:20px;z-index:10;display:none;font-family:"SF Mono",ui-monospace,monospace;
+    font-size:30px;letter-spacing:4px;color:#cfd6ff;text-shadow:0 0 16px rgba(150,170,255,.5)}
+  body.mworld .wnote{display:block}
+  .wstatus{position:fixed;left:50%;bottom:8px;transform:translateX(-50%);z-index:10;display:none;
+    font-family:"SF Mono",ui-monospace,monospace;font-size:11px;letter-spacing:2px;color:rgba(140,150,190,.55)}
+  body.mworld .wstatus{display:block}
+  .bar{position:fixed;top:0;left:0;right:0;z-index:30;display:flex;align-items:center;gap:14px;padding:14px 20px;
+    background:linear-gradient(to bottom,rgba(0,0,0,.45),transparent)}
+  .brand{font-size:17px;font-weight:700;letter-spacing:5px}
+  .brand small{display:block;font-size:9px;letter-spacing:2px;color:var(--dim);text-transform:uppercase;font-weight:400}
+  .pill{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-size:12.5px;
+    cursor:pointer;transition:.18s;color:var(--txt);backdrop-filter:blur(8px);font-weight:500}
+  .pill:hover{border-color:var(--accent);color:var(--accent)}
+  .pill.live{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 3px rgba(192,123,255,.16)}
+  .track{margin-left:auto;font-size:12px;color:var(--dim);max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  input[type=file]{display:none}
+  .ctl{position:fixed;right:18px;bottom:18px;z-index:10;background:var(--card);backdrop-filter:blur(12px);
+    border:1px solid var(--line);border-radius:14px;padding:14px 16px;width:200px}
+  .ctl .f{margin:7px 0}
+  .ctl label{font-size:10px;letter-spacing:1px;color:var(--dim);text-transform:uppercase;display:flex;justify-content:space-between;margin-bottom:6px}
+  .ctl label b{color:var(--accent)}
+  input[type=range]{width:100%;-webkit-appearance:none;height:3px;border-radius:3px;background:rgba(150,150,210,.25);outline:none}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:var(--accent);cursor:pointer;box-shadow:0 0 8px rgba(192,123,255,.6)}
+  .themes{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
+  .themes button{flex:1 0 44%;border:1px solid var(--line);background:transparent;border-radius:7px;padding:6px 0;color:var(--dim);font-size:11px;cursor:pointer}
+  .themes button.on{border-color:var(--accent);color:var(--accent)}
+  .hello{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:16px;text-align:center;background:rgba(0,0,0,.5);backdrop-filter:blur(4px);transition:opacity .5s}
+  .hello.gone{opacity:0;pointer-events:none}
+  .hello h1{font-size:58px;letter-spacing:12px;font-weight:800;background:linear-gradient(90deg,#c07bff,#ff7bc0,#7bc0ff);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 30px rgba(192,123,255,.25))}
+  .hello p{color:var(--dim);font-size:14px;max-width:440px;line-height:1.75}
+  .hello .big{display:flex;gap:12px;margin-top:6px}
+  .hello .big .pill{padding:13px 26px;font-size:14px}
+  .hello .badge{font-size:11px;letter-spacing:3px;color:var(--accent);text-transform:uppercase;
+    border:1px solid var(--line);border-radius:999px;padding:5px 15px;background:var(--card);backdrop-filter:blur(8px)}
+  .modes-hint{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;max-width:480px;margin:2px 0 6px}
+  .modes-hint span{font-size:12.5px;color:var(--dim);border:1px solid var(--line);border-radius:9px;padding:7px 13px;
+    background:rgba(14,16,30,.45);backdrop-filter:blur(6px);transition:.18s}
+  .modes-hint span:hover{border-color:var(--accent);color:var(--txt)}
+  .modes-hint b{color:#dfe3ff;font-weight:600}
+</style>
+</head>
+<body>
+<canvas></canvas><!-- 流体(fluid.js 抓取第一个 canvas) -->
+<canvas id="c3d"></canvas><!-- 几何 3D(three.js) -->
+<div class="bar">
+  <div class="brand">FLUX<small>fluid · audio</small></div>
+  <a class="pill" href="animap.html" style="text-decoration:none;border-color:rgba(143,182,255,.5)" title="独立模式:离线分析整首歌→小球随拍下落撞击(确定性同步)">🎼 节奏地图 →</a>
+  <label class="pill" for="file">🎵 选择音乐</label>
+  <button class="pill" id="mic">🎙 麦克风</button>
+  <button class="pill sample" data-url="samples/song1.mp3" data-n="样曲 1">▶ 样曲1</button>
+  <button class="pill sample" data-url="samples/song5.mp3" data-n="样曲 2">▶ 样曲2</button>
+  <button class="pill sample" data-url="samples/song8.mp3" data-n="样曲 3">▶ 样曲3</button>
+  <button class="pill sample" data-url="samples/beethoven.ogg" data-n="贝多芬·第五">▶ 贝多芬</button>
+  <div class="track" id="track">拖入音频,或点样曲/麦克风</div>
+  <input type="file" id="file" accept="audio/*">
+</div>
+<div class="ctl">
+  <label style="font-size:10px;letter-spacing:1px;color:var(--dim);text-transform:uppercase">形态</label>
+  <div class="themes" style="margin:6px 0 10px">
+    <button id="mErupt" class="on">喷发(节奏)</button><button id="mFlow">连续(涨落)</button><button id="mGeo">几何 3D</button><button id="mWorld">音乐世界</button>
+  </div>
+  <div class="f"><label>灵敏度 <b id="sensV">1.0×</b></label><input type="range" id="sens" min="0.3" max="3" step="0.1" value="1.0"></div>
+  <div class="f fluid-only"><label>喷发强度 <b id="powV">1.0×</b></label><input type="range" id="pow" min="0.4" max="2.4" step="0.1" value="1.0"></div>
+  <div class="f fluid-only"><label>中心亮度 <b id="dyeV">0.6×</b></label><input type="range" id="dye" min="0.15" max="1.6" step="0.05" value="0.6"></div>
+  <div class="f fluid-only"><label>涡旋 <b id="curlV">40</b></label><input type="range" id="curl" min="0" max="60" step="1" value="40"></div>
+  <div class="f geo-only"><label>变形强度 <b id="morphV">1.0×</b></label><input type="range" id="morph" min="0.3" max="2.5" step="0.1" value="1.0"></div>
+  <div class="f geo-only"><label>辉光 <b id="bloomV">1.0×</b></label><input type="range" id="bloom" min="0" max="2.5" step="0.1" value="1.0"></div>
+  <div class="f geo-only"><label>自转 <b id="spinV">1.0×</b></label><input type="range" id="spin" min="0" max="3" step="0.1" value="1.0"></div>
+  <div class="f world-only"><label>辉光 <b id="wbloomV">1.0×</b></label><input type="range" id="wbloom" min="0" max="2.5" step="0.1" value="1.0"></div>
+  <div class="f world-only"><label>拖尾 <b id="wtrailV">0.82</b></label><input type="range" id="wtrail" min="0" max="0.95" step="0.01" value="0.82"></div>
+  <div class="f world-only"><label>飞行 <b id="wspeedV">1.0×</b></label><input type="range" id="wspeed" min="0" max="3" step="0.1" value="1.0"></div>
+  <label style="margin-top:8px">配色</label>
+  <div class="themes">
+    <button data-t="purple" class="on">紫雾</button><button data-t="ember">暖焰</button>
+    <button data-t="aurora">极光</button><button data-t="rainbow">彩虹</button>
+  </div>
+</div>
+<div class="hello" id="hello">
+  <div class="badge">音乐 · 实时 3D 可视化</div>
+  <h1>FLUX</h1>
+  <p>拖入一首歌,音乐即化作翻卷流体、起伏几何与随拍迸发的光球。<br>纯前端 · 零安装 · 离线可用。</p>
+  <div class="modes-hint">
+    <span>🌫 <b>流体</b> 烟墨</span><span>🔮 <b>几何 3D</b> 发光体</span><span>✨ <b>音乐世界</b> 音符圆盘</span><span>🎼 <b>节奏地图</b> 随拍撞击</span>
+  </div>
+  <div class="big"><label class="pill" for="file">🎵 选择音乐文件</label><button class="pill" id="mic2">🎙 用麦克风</button></div>
+  <div style="color:var(--dim);font-size:12px;margin-top:10px">或直接试听内置样曲 ↓</div>
+  <div class="big">
+    <button class="pill sample" data-url="samples/song1.mp3" data-n="样曲 1">▶ 样曲1(电子)</button>
+    <button class="pill sample" data-url="samples/song5.mp3" data-n="样曲 2">▶ 样曲2</button>
+    <button class="pill sample" data-url="samples/beethoven.ogg" data-n="贝多芬·第五">▶ 贝多芬(古典)</button>
+  </div>
+</div>
+
+<!-- 音乐世界(Animusic 形态)专属:底部声部筛选 / 左下音名 / 状态行 -->
+<div class="wnote" id="wnote">—</div>
+<div class="wbar" id="wbar">
+  <button class="wstem on" data-stem="all">ALL</button>
+  <button class="wstem" data-stem="lead">LEAD</button>
+  <button class="wstem" data-stem="alto">ALTO</button>
+  <button class="wstem" data-stem="bass">BASS</button>
+</div>
+<div class="wstatus" id="wstatus">audio: idle · via webaudio</div>
+
+<!-- 让 fluid.js 中残留的统计调用变成空操作 -->
+<script>window.ga=function(){};</script>
+<script src="vendor/fluid.js"></script>
+<!-- three.js(r134, UMD)+ UnrealBloom 后处理:全部本地内置,离线可用 -->
+<script src="vendor/three/three.min.js"></script>
+<script src="vendor/three/shaders/CopyShader.js"></script>
+<script src="vendor/three/postprocessing/EffectComposer.js"></script>
+<script src="vendor/three/postprocessing/ShaderPass.js"></script>
+<script src="vendor/three/postprocessing/RenderPass.js"></script>
+<script src="vendor/three/shaders/LuminosityHighPassShader.js"></script>
+<script src="vendor/three/postprocessing/UnrealBloomPass.js"></script>
+<script src="vendor/three/shaders/AfterimageShader.js"></script>
+<script src="vendor/three/postprocessing/AfterimagePass.js"></script>
+<script>
+// ===================== 流体参数(高级烟雾感) =====================
+config.CURL=30;                 // 涡量约束:卷须细腻度
+config.DENSITY_DISSIPATION=1.4; // 染料中速消散→喷发后晕开停留一会儿再淡出
+config.VELOCITY_DISSIPATION=1.6;// 速度快消散→两次喷发之间流体平息下来(不再像永动漩涡)
+config.SPLAT_RADIUS=0.14;
+config.SPLAT_FORCE=6500;
+config.PRESSURE=0.8;
+config.COLORFUL=false;          // 颜色由我们按音频指定
+config.SHADING=false;           // 关掉浮雕→消除网格/砖纹 artifact,贴近官方平涂高对比
+config.BLOOM=true;
+config.BLOOM_INTENSITY=0.22;    // 大幅降低→只让最亮的核微微发光,不再把紫光晕铺满全屏
+config.BLOOM_THRESHOLD=0.75;    // 提高阈值→只有很亮的核才 bloom,背景保持纯黑
+config.SUNRAYS=false;
+config.BACK_COLOR={r:0,g:0,b:0};// 纯黑底
+config.SIM_RESOLUTION=256;      // 更细的速度场→更细腻的卷须
+config.DYE_RESOLUTION=1024;
+if(typeof updateKeywords==='function')updateKeywords();   // 应用 SHADING=false
+if(typeof initFramebuffers==='function')initFramebuffers();// 以新分辨率重建缓冲
+
+// ===================== 音频分析 =====================
+let audioCtx,analyser,freq,wave,srcNode,audioEl,micStream;
+let bass=0,mid=0,treble=0,level=0,beat=0,lastBeat=0,bassAvg=0,SENS=1,POW=1,DYE=0.6;
+let prevSpec=null, fluxAvg=0, lastOnset=0;   // 频谱通量 onset 检测(喷发触发)
+let MODE='erupt', ex=0.5, ey=0.5;            // 模式:erupt 喷发式 / flow 连续随音量涨落
+function ensureCtx(){if(audioCtx)return;audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+  analyser=audioCtx.createAnalyser();analyser.fftSize=2048;analyser.smoothingTimeConstant=0.7;
+  freq=new Uint8Array(analyser.frequencyBinCount);wave=new Uint8Array(analyser.frequencyBinCount);}
+function hideHello(){document.getElementById('hello').classList.add('gone');}
+function playFile(f){ensureCtx();audioCtx.resume();if(srcNode)try{srcNode.disconnect()}catch(e){}if(audioEl)audioEl.pause();
+  audioEl=new Audio(URL.createObjectURL(f));audioEl.loop=true;srcNode=audioCtx.createMediaElementSource(audioEl);
+  srcNode.connect(analyser);analyser.connect(audioCtx.destination);audioEl.play();
+  document.getElementById('track').textContent='♪ '+f.name;hideHello();}
+async function useMic(){ensureCtx();audioCtx.resume();try{micStream=await navigator.mediaDevices.getUserMedia({audio:true});
+  if(srcNode)try{srcNode.disconnect()}catch(e){}if(audioEl)audioEl.pause();srcNode=audioCtx.createMediaStreamSource(micStream);
+  srcNode.connect(analyser);document.getElementById('track').textContent='🎙 麦克风聆听中…';
+  document.getElementById('mic').classList.add('live');hideHello();}catch(e){alert('麦克风失败:'+e.message);}}
+function playURL(url,name){ensureCtx();audioCtx.resume();if(srcNode)try{srcNode.disconnect()}catch(e){}if(audioEl)audioEl.pause();
+  audioEl=new Audio(url);audioEl.loop=true;srcNode=audioCtx.createMediaElementSource(audioEl);
+  srcNode.connect(analyser);analyser.connect(audioCtx.destination);audioEl.play();
+  document.getElementById('mic').classList.remove('live');
+  document.getElementById('track').textContent='♪ '+name;hideHello();}
+document.querySelectorAll('.sample').forEach(b=>b.onclick=()=>playURL(b.dataset.url,b.dataset.n));
+document.getElementById('file').addEventListener('change',e=>{if(e.target.files[0])playFile(e.target.files[0]);});
+document.getElementById('mic').onclick=useMic;document.getElementById('mic2').onclick=useMic;
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',e=>{e.preventDefault();const f=[...e.dataTransfer.files].find(f=>f.type.startsWith('audio'));if(f)playFile(f);});
+
+function analyze(t){
+  if(!analyser)return;
+  analyser.getByteFrequencyData(freq);analyser.getByteTimeDomainData(wave);
+  let b=0,m=0,tr=0;
+  for(let i=0;i<6;i++)b+=freq[i];      b/=6*255;
+  for(let i=6;i<50;i++)m+=freq[i];     m/=44*255;
+  for(let i=50;i<300;i++)tr+=freq[i];  tr/=250*255;
+  bass+=(b*SENS-bass)*0.3;mid+=(m*SENS-mid)*0.25;treble+=(tr*SENS-treble)*0.25;
+  level+=((b+m+tr)/3*SENS-level)*0.2;
+  // 频谱通量(spectral flux):统计各频段"变强"的总量 → 抓鼓点+旋律起音
+  let flux=0;
+  if(prevSpec){for(let i=2;i<300;i++){const d=freq[i]-prevSpec[i];if(d>0)flux+=d;}}
+  else prevSpec=new Uint8Array(freq.length);
+  flux/=298*255;                       // 归一化 ~0..1
+  prevSpec.set(freq);
+  fluxAvg+=(flux-fluxAvg)*0.12;
+  beat*=0.9;
+  // onset:通量明显高于近期均值 → 一次喷发
+  if(flux>fluxAvg*1.5 && flux>0.010 && t-lastOnset>130){
+    beat=1; lastOnset=t;
+    if(MODE==='erupt') erupt(Math.min(1, flux*5*SENS));   // 喷发模式:onset 触发一次喷发
+  }
+}
+
+// ===================== 配色 =====================
+function hsv(h,s,v){h=(h%360+360)%360;const c=v*s,x=c*(1-Math.abs((h/60)%2-1)),m=v-c;let r,g,bl;
+  if(h<60)[r,g,bl]=[c,x,0];else if(h<120)[r,g,bl]=[x,c,0];else if(h<180)[r,g,bl]=[0,c,x];
+  else if(h<240)[r,g,bl]=[0,x,c];else if(h<300)[r,g,bl]=[x,0,c];else[r,g,bl]=[c,0,x];
+  return {r:r+m,g:g+m,b:bl+m};}
+const PALETTES={
+  purple:{base:275,spread:80}, ember:{base:18,spread:46}, aurora:{base:150,spread:110}, rainbow:{base:0,spread:360}
+};
+let theme='purple';
+function color(x,inten){const p=PALETTES[theme];const c=hsv(p.base+x*p.spread,0.85,1);
+  const s=inten;return {r:c.r*s,g:c.g*s,b:c.b*s};}
+
+// ===================== 喷发驱动(离散事件,跟随节奏)=====================
+let lastHue=Math.random();
+// 一次喷发:从随机位置朝一个主方向炸出一团定向墨,然后由流体自身晕开/平息
+function erupt(s){
+  const px=0.2+Math.random()*0.6, py=0.2+Math.random()*0.6;   // 随机喷发点
+  const baseAng=Math.random()*Math.PI*2;                       // 随机主方向
+  lastHue=(lastHue+0.13+Math.random()*0.25)%1;                 // 每次换色,增强区分
+  const n=2+Math.floor(s*2);
+  for(let i=0;i<n;i++){
+    const a=baseAng+(Math.random()-0.5)*1.1;                   // 围绕主方向的锥形喷射
+    const f=(5000+s*18000)*POW;
+    splat(px,py, Math.cos(a)*f, Math.sin(a)*f, color((lastHue+Math.random()*0.1)%1,(0.5+s*1.3)*POW*DYE));
+  }
+}
+function pump(){
+  requestAnimationFrame(pump);
+  const t=performance.now();
+  if(analyser) analyze(t);       // 喷发模式下 onset 命中即在 analyze 内触发 erupt
+  if(MODE==='geo'){ if(geoReady) renderGeo(t); return; } // 几何 3D:无音频也持续渲染(空闲缓慢呼吸)
+  if(MODE==='world'){ if(worldReady) renderWorld(t); return; } // 音乐世界:无音频也飞行(圆盘静默漂浮)
+  if(!analyser)return;
+  if(MODE==='flow'){             // 连续模式:单一墨源随音量持续注入,涨落呼吸(适配古典/旋律)
+    const tx=0.5+Math.sin(t*0.00018)*0.18+Math.sin(t*0.0006)*0.05;
+    const ty=0.5+Math.cos(t*0.00023)*0.14+Math.cos(t*0.0009)*0.04;
+    const mvx=tx-ex, mvy=ty-ey; ex=tx; ey=ty;
+    if(level>0.02){
+      splat(ex,ey, mvx*65000*POW, mvy*65000*POW, color(treble,(0.18+level*0.95)*POW*DYE));
+    }
+  }
+}
+
+// ===================== 几何 3D 模式(three.js + UnrealBloom)=====================
+// 一颗随音频起伏的发光多面体:低音撑大体积、高音激起细密涟漪、节拍触发缩放脉冲,
+// 外层粒子云随低音呼吸,辉光强度随响度变化。复用上面的音频全局量(bass/mid/treble/level/beat)。
+let MORPH=1, BLOOMK=1, SPIN=1;                 // 变形 / 辉光 / 自转 滑块
+let geoReady=false;
+let gRenderer,gScene,gCam,gComposer,gBloom,gGroup,gBlob,gWire,gGeoBase,gPoints,gP1,gP2;
+let gMouseX=0,gMouseY=0;
+// 紧凑版 3D Simplex 噪声(Gustavson),固定洗牌→可复现,无外部依赖
+function makeNoise3D(){
+  const p=new Uint8Array(256); for(let i=0;i<256;i++)p[i]=i;
+  let n=1234567; for(let i=255;i>0;i--){n=(n*16807)%2147483647;const j=n%(i+1);const t=p[i];p[i]=p[j];p[j]=t;}
+  const perm=new Uint8Array(512),pm12=new Uint8Array(512);
+  for(let i=0;i<512;i++){perm[i]=p[i&255];pm12[i]=perm[i]%12;}
+  const g=new Float32Array([1,1,0,-1,1,0,1,-1,0,-1,-1,0,1,0,1,-1,0,1,1,0,-1,-1,0,-1,0,1,1,0,-1,1,0,1,-1,0,-1,-1]);
+  const F=1/3,G=1/6;
+  return function(x,y,z){
+    let s=(x+y+z)*F,i=Math.floor(x+s),j=Math.floor(y+s),k=Math.floor(z+s),t=(i+j+k)*G;
+    let x0=x-(i-t),y0=y-(j-t),z0=z-(k-t),i1,j1,k1,i2,j2,k2;
+    if(x0>=y0){if(y0>=z0){i1=1;j1=0;k1=0;i2=1;j2=1;k2=0;}else if(x0>=z0){i1=1;j1=0;k1=0;i2=1;j2=0;k2=1;}else{i1=0;j1=0;k1=1;i2=1;j2=0;k2=1;}}
+    else{if(y0<z0){i1=0;j1=0;k1=1;i2=0;j2=1;k2=1;}else if(x0<z0){i1=0;j1=1;k1=0;i2=0;j2=1;k2=1;}else{i1=0;j1=1;k1=0;i2=1;j2=1;k2=0;}}
+    let x1=x0-i1+G,y1=y0-j1+G,z1=z0-k1+G,x2=x0-i2+2*G,y2=y0-j2+2*G,z2=z0-k2+2*G,x3=x0-1+3*G,y3=y0-1+3*G,z3=z0-1+3*G;
+    let ii=i&255,jj=j&255,kk=k&255,n0=0,n1=0,n2=0,n3=0,tt;
+    tt=0.6-x0*x0-y0*y0-z0*z0; if(tt>0){tt*=tt;let gi=pm12[ii+perm[jj+perm[kk]]]*3;n0=tt*tt*(g[gi]*x0+g[gi+1]*y0+g[gi+2]*z0);}
+    tt=0.6-x1*x1-y1*y1-z1*z1; if(tt>0){tt*=tt;let gi=pm12[ii+i1+perm[jj+j1+perm[kk+k1]]]*3;n1=tt*tt*(g[gi]*x1+g[gi+1]*y1+g[gi+2]*z1);}
+    tt=0.6-x2*x2-y2*y2-z2*z2; if(tt>0){tt*=tt;let gi=pm12[ii+i2+perm[jj+j2+perm[kk+k2]]]*3;n2=tt*tt*(g[gi]*x2+g[gi+1]*y2+g[gi+2]*z2);}
+    tt=0.6-x3*x3-y3*y3-z3*z3; if(tt>0){tt*=tt;let gi=pm12[ii+1+perm[jj+1+perm[kk+1]]]*3;n3=tt*tt*(g[gi]*x3+g[gi+1]*y3+g[gi+2]*z3);}
+    return 32*(n0+n1+n2+n3);
+  };
+}
+const gNoise=makeNoise3D();
+const WHITE=(typeof THREE!=='undefined')?new THREE.Color(0xffffff):null;
+function geoHue(){const p=PALETTES[theme];return (p.base+treble*p.spread*0.25)%360;}
+function ensureRenderer(){
+  if(gRenderer)return gRenderer;
+  gRenderer=new THREE.WebGLRenderer({canvas:document.getElementById('c3d'),antialias:true});
+  gRenderer.setPixelRatio(Math.min(devicePixelRatio,2));
+  gRenderer.setSize(innerWidth,innerHeight);
+  addEventListener('mousemove',e=>{gMouseX=(e.clientX/innerWidth)*2-1; gMouseY=(e.clientY/innerHeight)*2-1;});
+  return gRenderer;
+}
+function initGeo(){
+  if(geoReady||typeof THREE==='undefined')return;
+  ensureRenderer();
+  gScene=new THREE.Scene();
+  gCam=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,0.1,100); gCam.position.set(0,0,5.6);
+  gScene.add(new THREE.AmbientLight(0x223044,0.6));
+  gP1=new THREE.PointLight(0xffffff,1.1); gP1.position.set(3,2.5,3); gScene.add(gP1);
+  gP2=new THREE.PointLight(0xffffff,0.8); gP2.position.set(-3,-2,-2); gScene.add(gP2);
+  // 发光多面体(细分 4 → 2562 顶点,流畅且足够细腻)
+  const geo=new THREE.IcosahedronGeometry(1,4);
+  const pos=geo.attributes.position; gGeoBase=new Float32Array(pos.count*3);
+  for(let i=0;i<pos.count;i++){const v=new THREE.Vector3(pos.getX(i),pos.getY(i),pos.getZ(i)).normalize();
+    gGeoBase[i*3]=v.x;gGeoBase[i*3+1]=v.y;gGeoBase[i*3+2]=v.z;}
+  const mat=new THREE.MeshStandardMaterial({color:0x0a0a12,emissive:0xffffff,emissiveIntensity:0.8,roughness:0.5,metalness:0.25,flatShading:false});
+  gBlob=new THREE.Mesh(geo,mat);
+  gWire=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color:0xffffff,wireframe:true,transparent:true,opacity:0.12,blending:THREE.AdditiveBlending,depthWrite:false}));
+  gWire.scale.setScalar(1.015);
+  gGroup=new THREE.Group(); gGroup.add(gBlob,gWire); gScene.add(gGroup);
+  // 外层粒子云(可加性混合,随低音呼吸)
+  const N=2600,pp=new Float32Array(N*3);
+  for(let i=0;i<N;i++){const u=Math.random()*2-1,th=Math.random()*Math.PI*2,r=1.7+Math.random()*1.4,sr=Math.sqrt(1-u*u);
+    pp[i*3]=Math.cos(th)*sr*r;pp[i*3+1]=u*r;pp[i*3+2]=Math.sin(th)*sr*r;}
+  const pg=new THREE.BufferGeometry(); pg.setAttribute('position',new THREE.BufferAttribute(pp,3));
+  gPoints=new THREE.Points(pg,new THREE.PointsMaterial({color:0xffffff,size:0.035,sizeAttenuation:true,transparent:true,opacity:0.55,blending:THREE.AdditiveBlending,depthWrite:false}));
+  gScene.add(gPoints);
+  // 后处理:辉光
+  gComposer=new THREE.EffectComposer(gRenderer);
+  gComposer.addPass(new THREE.RenderPass(gScene,gCam));
+  gBloom=new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),0.7,0.5,0.2);
+  gComposer.addPass(gBloom);
+  addEventListener('resize',()=>{ if(!geoReady)return;
+    gCam.aspect=innerWidth/innerHeight; gCam.updateProjectionMatrix();
+    gRenderer.setSize(innerWidth,innerHeight); gComposer.setSize(innerWidth,innerHeight);
+    gBloom.setSize(innerWidth,innerHeight); });
+  geoReady=true;
+}
+function renderGeo(t){
+  const tt=t*0.001;
+  const pos=gBlob.geometry.attributes.position;
+  const nf=1.3+treble*1.1;                       // 高音→更高频涟漪
+  const baseR=1+bass*0.26*MORPH+Math.sin(tt*1.1)*0.02+beat*0.12*MORPH;
+  for(let i=0;i<pos.count;i++){
+    const bx=gGeoBase[i*3],by=gGeoBase[i*3+1],bz=gGeoBase[i*3+2];
+    const nz=gNoise(bx*nf+tt*0.6,by*nf+tt*0.45,bz*nf);
+    const r=baseR+nz*(0.16+treble*0.4+mid*0.2)*MORPH;
+    pos.setXYZ(i,bx*r,by*r,bz*r);
+  }
+  pos.needsUpdate=true; gBlob.geometry.computeVertexNormals();
+  // 颜色 / 发光 / 辉光 随音频(克制范围,保留色相不过曝)
+  const col=new THREE.Color().setHSL(((geoHue())/360+1)%1,0.78,0.5);
+  gBlob.material.emissive.copy(col); gBlob.material.emissiveIntensity=0.25+level*0.7+beat*0.4;
+  gWire.material.color.copy(col); gWire.material.opacity=0.12+level*0.3+beat*0.22;
+  gP1.color.copy(col); gP2.color.copy(col).lerp(WHITE,0.45);  // 第二盏灯:同色系偏白高光,保持配色统一
+  gPoints.material.color.copy(col); gPoints.material.opacity=0.32+level*0.45;
+  gBloom.strength=(0.45+level*0.7+beat*0.4)*BLOOMK;
+  // 运动:自转 + 节拍缩放脉冲 + 粒子呼吸
+  gGroup.rotation.y+=(0.0016+mid*0.012+level*0.005)*SPIN;
+  gGroup.rotation.x+=0.0006*SPIN;
+  gGroup.scale.setScalar(1+beat*0.12);
+  gPoints.rotation.y-=0.0009*SPIN; gPoints.rotation.x+=0.0004*SPIN;
+  gPoints.scale.setScalar(1+bass*0.5*MORPH+beat*0.25);
+  // 相机轻微视差
+  gCam.position.x+=(gMouseX*0.7-gCam.position.x)*0.04;
+  gCam.position.y+=(-gMouseY*0.5-gCam.position.y)*0.04;
+  gCam.lookAt(0,0,0);
+  gComposer.render();
+}
+
+// ===================== 音乐世界(Animusic 风格:音符圆盘 3D 世界)=====================
+// 把 4 个八度的音各对应一个 3D 圆盘散布成"世界",相机在其中缓慢飞行;
+// 逐帧把频谱映射到音符:某个音/鼓点响起→对应圆盘爆发光晕+扩散冲击环+缩放脉冲(音画同步)。
+let worldReady=false, STEM='all', WBLOOM=1, WTRAIL=0.82, WSPEED=1;
+let wScene,wCam,wComposer,wBloom,wAfter,wDiscs=[],wFlareTex,wT=0,wDominant=-1;
+let wNoteAvg,wNotePrev,wPrevBeat=0;
+let wParticles,wPartPos,wPartColBase,wPartLife,wPartVel,wPartHead=0,wPNUM=0;  // 命中迸发粒子池
+function wEmitBurst(x,y,z,col,n,power){
+  for(let k=0;k<n;k++){ const i=wPartHead; wPartHead=(wPartHead+1)%wPNUM;
+    wPartPos[i*3]=x; wPartPos[i*3+1]=y; wPartPos[i*3+2]=z;
+    const a=Math.random()*Math.PI*2, b=(Math.random()-0.5)*1.6, sp=(0.04+Math.random()*0.11)*power;
+    wPartVel[i*3]=Math.cos(a)*Math.cos(b)*sp; wPartVel[i*3+1]=Math.sin(b)*sp; wPartVel[i*3+2]=Math.sin(a)*Math.cos(b)*sp;
+    wPartLife[i]=1; wPartColBase[i*3]=col.r; wPartColBase[i*3+1]=col.g; wPartColBase[i*3+2]=col.b; }
+}
+const W_N0=36, W_N1=84, W_NN=W_N1-W_N0;     // MIDI C2..C6
+const NOTE_NAMES=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+function midiName(n){return NOTE_NAMES[((n%12)+12)%12]+(Math.floor(n/12)-1);}
+function midiFreq(n){return 440*Math.pow(2,(n-69)/12);}
+function noteStem(n){return n<48?'bass':n<72?'alto':'lead';}      // <C3 低 / C3..C5 中 / >=C5 高
+function stemActive(n){return STEM==='all'||noteStem(n)===STEM;}
+function binHz(){return audioCtx?audioCtx.sampleRate/2048:21.5;}
+function whash(i){const x=Math.sin(i*127.1+0.7)*43758.5453;return x-Math.floor(x);}
+// 程序化柔和径向光斑贴图(无外部资源,离线可用)
+function makeFlareTex(){
+  const s=128,cv=document.createElement('canvas');cv.width=cv.height=s;const c=cv.getContext('2d');
+  const g=c.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);
+  g.addColorStop(0,'rgba(255,255,255,1)');g.addColorStop(0.18,'rgba(225,232,255,0.85)');
+  g.addColorStop(0.5,'rgba(150,170,255,0.22)');g.addColorStop(1,'rgba(120,140,255,0)');
+  c.fillStyle=g;c.fillRect(0,0,s,s);return new THREE.CanvasTexture(cv);
+}
+function initWorld(){
+  if(worldReady||typeof THREE==='undefined')return;
+  ensureRenderer();
+  wScene=new THREE.Scene();
+  wCam=new THREE.PerspectiveCamera(62,innerWidth/innerHeight,0.1,200);
+  wScene.add(new THREE.AmbientLight(0x223044,0.7));
+  const key=new THREE.PointLight(0xaab4ff,0.8,0); key.position.set(0,8,2); wScene.add(key);
+  wFlareTex=makeFlareTex();
+  const discGeo=new THREE.CylinderGeometry(0.5,0.5,0.07,40);  // 短圆柱=圆盘/铙钹
+  const ringGeo=new THREE.RingGeometry(0.55,0.64,48);
+  for(let i=0;i<=W_NN;i++){
+    const n=W_N0+i;
+    const ang=i*2.39996323, rad=6+whash(i)*7, y=(i/W_NN-0.5)*26;  // 黄金角螺旋 + 按音高升高 + 深度散布
+    const hue=0.62-(i/W_NN)*0.18+whash(i+7)*0.04;                 // 低音偏蓝、高音偏紫白(冷色,呼应参考图)
+    const base=new THREE.Color().setHSL(((hue%1)+1)%1,0.5,0.52);
+    const mat=new THREE.MeshStandardMaterial({color:base.clone().multiplyScalar(0.22),emissive:base,emissiveIntensity:0.1,roughness:0.34,metalness:0.5});
+    const disc=new THREE.Mesh(discGeo,mat);
+    disc.position.set(Math.cos(ang)*rad, y+(whash(i+99)-0.5)*3, Math.sin(ang)*rad-4);
+    disc.rotation.set(whash(i+1)*Math.PI, whash(i+2)*Math.PI, whash(i+3)*Math.PI*0.5);
+    const spr=new THREE.Sprite(new THREE.SpriteMaterial({map:wFlareTex,color:base.clone().lerp(WHITE,0.4),transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false}));
+    spr.scale.setScalar(2.2); disc.add(spr);
+    const ring=new THREE.Mesh(ringGeo,new THREE.MeshBasicMaterial({color:base.clone().lerp(WHITE,0.3),transparent:true,opacity:0,side:THREE.DoubleSide,blending:THREE.AdditiveBlending,depthWrite:false}));
+    ring.position.copy(disc.position); ring.quaternion.copy(disc.quaternion); ring.visible=false;
+    wScene.add(disc); wScene.add(ring);
+    wDiscs.push({n,f:midiFreq(n),disc,spr,mat,ring,col:base,flash:0,ringT:-1});
+  }
+  // 命中迸发粒子池(可加性,逐顶点颜色随生命衰减)
+  wPNUM=600; wPartPos=new Float32Array(wPNUM*3); wPartColBase=new Float32Array(wPNUM*3);
+  wPartLife=new Float32Array(wPNUM); wPartVel=new Float32Array(wPNUM*3);
+  for(let i=0;i<wPNUM;i++) wPartPos[i*3+1]=99999;
+  const wColArr=new Float32Array(wPNUM*3);
+  const wpg=new THREE.BufferGeometry();
+  wpg.setAttribute('position',new THREE.BufferAttribute(wPartPos,3));
+  wpg.setAttribute('color',new THREE.BufferAttribute(wColArr,3));
+  wParticles=new THREE.Points(wpg,new THREE.PointsMaterial({size:0.13,map:wFlareTex,vertexColors:true,transparent:true,opacity:0.95,blending:THREE.AdditiveBlending,depthWrite:false}));
+  wParticles.frustumCulled=false; wScene.add(wParticles);
+  wComposer=new THREE.EffectComposer(gRenderer);
+  wComposer.addPass(new THREE.RenderPass(wScene,wCam));
+  wBloom=new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),0.9,0.7,0.0);
+  wComposer.addPass(wBloom);
+  wAfter=new THREE.AfterimagePass(WTRAIL); wComposer.addPass(wAfter);
+  wNoteAvg=new Float32Array(W_NN+1); wNotePrev=new Float32Array(W_NN+1);
+  addEventListener('resize',()=>{ if(!worldReady)return;
+    wCam.aspect=innerWidth/innerHeight; wCam.updateProjectionMatrix();
+    wComposer.setSize(innerWidth,innerHeight); wBloom.setSize(innerWidth,innerHeight); });
+  worldReady=true;
+}
+function renderWorld(t){
+  wT=t*0.001; const bw=binHz(), nb=freq?freq.length:1024;
+  let domE=0, dom=-1;
+  for(let i=0;i<wDiscs.length;i++){
+    const d=wDiscs[i]; let e=0;
+    if(freq){ const b=Math.round(d.f/bw); let mx=0;
+      for(let k=-1;k<=1;k++){const idx=b+k; if(idx>=0&&idx<nb)mx=Math.max(mx,freq[idx]);} e=mx/255; }
+    d.e=e;
+    // onset:当前能量明显高于慢基线,且过了冷却→一次命中(光晕 + 扩散环;主要捕捉中高音,低频因饱和走下方鼓点逻辑)
+    if(stemActive(d.n) && e>0.22 && e>wNoteAvg[i]+0.11 && wT-(d.cool||0)>0.15){
+      d.flash=Math.min(1.5,d.flash+0.8+e*0.6); d.ringT=0; d.cool=wT;
+      wEmitBurst(d.disc.position.x,d.disc.position.y,d.disc.position.z,d.col,7+(e*8|0),1+e);  // 命中迸发
+      if(e>domE){domE=e;dom=d.n;}        // 本帧最响的命中→左下读数(显示被敲响的音)
+    }
+    wNoteAvg[i]+=(e-wNoteAvg[i])*0.08;    // 慢基线(判定后更新)
+    d.flash*=0.86;                         // 更快衰减→每次命中更"脆"、更像独立事件
+    const act=stemActive(d.n), glow=act?d.flash:d.flash*0.12;
+    d.mat.emissiveIntensity=(act?0.06:0.03)+glow*1.5+(act?e*0.3:0);  // 克制→保留音高色不烧白,静息更暗,命中更跳
+    d.spr.material.opacity=glow*0.9; d.spr.scale.setScalar(2.0+glow*2.6);
+    d.disc.scale.setScalar(1+glow*0.35);
+    if(d.ringT>=0){ d.ringT+=0.05; const k=d.ringT; d.ring.visible=true;
+      d.ring.scale.setScalar(1+k*2.4); d.ring.material.opacity=Math.max(0,1-k)*0.6;
+      if(k>=1){d.ringT=-1; d.ring.visible=false;} }
+  }
+  // 全局鼓点驱动:每次 analyze 检测到 onset(beat 上升沿)→给当前最响的几个(声部内)圆盘补命中
+  // 这是"随鼓点出发"的主力——不受低频 bin 饱和影响,保证每个鼓点都打到画面上
+  if(beat>wPrevBeat+0.25){
+    const cand=[];
+    for(let i=0;i<wDiscs.length;i++){const d=wDiscs[i];
+      if(stemActive(d.n)&&wT-(d.cool||0)>0.11) cand.push(d);}
+    cand.sort((a,b)=>b.e-a.e);
+    const K=2+Math.floor(Math.min(1,level)*3);   // 越响命中越多(2..5)
+    for(let j=0;j<Math.min(K,cand.length);j++){const d=cand[j]; if(d.e>0.2){
+      d.flash=Math.min(1.7,d.flash+1.0+d.e*0.5); d.ringT=0; d.cool=wT;
+      wEmitBurst(d.disc.position.x,d.disc.position.y,d.disc.position.z,d.col,9+(d.e*8|0),1.2+d.e);  // 鼓点命中迸发
+      if(d.e>domE){domE=d.e;dom=d.n;}
+    }}
+  }
+  wPrevBeat=beat;
+  if(dom>=0) wDominant=dom;              // 仅在有命中时更新读数
+  document.getElementById('wnote').textContent = wDominant>=0?midiName(wDominant):'—';
+  const at=audioEl?audioEl.currentTime:(audioCtx?audioCtx.currentTime:0);
+  const run=audioEl?!audioEl.paused:(micStream?true:false);
+  document.getElementById('wstatus').textContent=`audio: ${run?'running':(analyser?'ready':'idle')} · t=${at.toFixed(1)} · via webaudio`;
+  // 相机:在圆柱体云内缓慢漂移飞行 + 鼓点轻微镜头冲击 + 鼠标视差
+  const sp=WSPEED, shake=beat*0.5;
+  wCam.position.x=Math.sin(wT*0.07*sp)*5+gMouseX*1.5+(whash(Math.floor(wT*30))-0.5)*shake;
+  wCam.position.z=Math.cos(wT*0.05*sp)*5-2;
+  wCam.position.y=Math.sin(wT*0.045*sp)*6-gMouseY*1.2;
+  wCam.lookAt(Math.sin(wT*0.09)*2, Math.cos(wT*0.07)*3, -4);
+  // 命中迸发粒子更新(飞行 + 生命衰减着色)
+  const wcA=wParticles.geometry.attributes.color.array;
+  for(let i=0;i<wPNUM;i++){ if(wPartLife[i]>0){ wPartLife[i]-=0.025; const L=Math.max(0,wPartLife[i]);
+    wPartPos[i*3]+=wPartVel[i*3]; wPartPos[i*3+1]+=wPartVel[i*3+1]; wPartPos[i*3+2]+=wPartVel[i*3+2];
+    wPartVel[i*3+1]-=0.0015;
+    wcA[i*3]=wPartColBase[i*3]*L; wcA[i*3+1]=wPartColBase[i*3+1]*L; wcA[i*3+2]=wPartColBase[i*3+2]*L;
+    if(wPartLife[i]<=0){ wPartPos[i*3+1]=99999; wcA[i*3]=wcA[i*3+1]=wcA[i*3+2]=0; } } }
+  wParticles.geometry.attributes.position.needsUpdate=true; wParticles.geometry.attributes.color.needsUpdate=true;
+  wAfter.uniforms['damp'].value=WTRAIL;
+  wBloom.strength=(0.5+level*0.7+beat*0.45)*WBLOOM;   // 略降基底辉光→命中更跳
+  wComposer.render();
+}
+
+// ===================== 交互 =====================
+document.querySelectorAll('.themes button').forEach(btn=>btn.onclick=()=>{
+  document.querySelectorAll('.themes button').forEach(x=>x.classList.remove('on'));
+  btn.classList.add('on');theme=btn.dataset.t;});
+document.getElementById('sens').oninput=e=>{SENS=+e.target.value;document.getElementById('sensV').textContent=SENS.toFixed(1)+'×';};
+document.getElementById('pow').oninput=e=>{POW=+e.target.value;document.getElementById('powV').textContent=POW.toFixed(1)+'×';};
+document.getElementById('dye').oninput=e=>{DYE=+e.target.value;document.getElementById('dyeV').textContent=DYE.toFixed(2)+'×';};
+document.getElementById('morph').oninput=e=>{MORPH=+e.target.value;document.getElementById('morphV').textContent=MORPH.toFixed(1)+'×';};
+document.getElementById('bloom').oninput=e=>{BLOOMK=+e.target.value;document.getElementById('bloomV').textContent=BLOOMK.toFixed(1)+'×';};
+document.getElementById('spin').oninput=e=>{SPIN=+e.target.value;document.getElementById('spinV').textContent=SPIN.toFixed(1)+'×';};
+document.getElementById('wbloom').oninput=e=>{WBLOOM=+e.target.value;document.getElementById('wbloomV').textContent=WBLOOM.toFixed(1)+'×';};
+document.getElementById('wtrail').oninput=e=>{WTRAIL=+e.target.value;document.getElementById('wtrailV').textContent=WTRAIL.toFixed(2);};
+document.getElementById('wspeed').oninput=e=>{WSPEED=+e.target.value;document.getElementById('wspeedV').textContent=WSPEED.toFixed(1)+'×';};
+document.querySelectorAll('.wstem').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.wstem').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on'); STEM=b.dataset.stem;});
+// 各模式的默认参数:喷发(短小)→更强更亮;连续(本就大而满)→更弱更小
+const MODE_DEFAULTS={ erupt:{pow:1.8, dye:1.2}, flow:{pow:0.5, dye:0.35} };
+function setMode(m){MODE=m;
+  document.body.classList.toggle('m3d',m==='geo');
+  document.body.classList.toggle('mworld',m==='world');
+  document.getElementById('mErupt').classList.toggle('on',m==='erupt');
+  document.getElementById('mFlow').classList.toggle('on',m==='flow');
+  document.getElementById('mGeo').classList.toggle('on',m==='geo');
+  document.getElementById('mWorld').classList.toggle('on',m==='world');
+  if(m==='geo'){ initGeo(); return; }            // 几何模式:惰性初始化 three.js,流体在下层静默运行
+  if(m==='world'){ initWorld(); return; }         // 音乐世界:惰性初始化音符圆盘场
+  if(m==='erupt'){config.VELOCITY_DISSIPATION=1.6;config.DENSITY_DISSIPATION=1.4;}
+  else{config.VELOCITY_DISSIPATION=0.25;config.DENSITY_DISSIPATION=1.6;}
+  // 套用该模式默认的喷发强度/中心亮度,并同步滑块显示
+  POW=MODE_DEFAULTS[m].pow; DYE=MODE_DEFAULTS[m].dye;
+  const pw=document.getElementById('pow'); pw.value=POW; document.getElementById('powV').textContent=POW.toFixed(1)+'×';
+  const dy=document.getElementById('dye'); dy.value=DYE; document.getElementById('dyeV').textContent=DYE.toFixed(2)+'×';}
+document.getElementById('mErupt').onclick=()=>setMode('erupt');
+document.getElementById('mFlow').onclick=()=>setMode('flow');
+document.getElementById('mGeo').onclick=()=>setMode('geo');
+document.getElementById('mWorld').onclick=()=>setMode('world');
+document.getElementById('curl').oninput=e=>{config.CURL=+e.target.value;document.getElementById('curlV').textContent=e.target.value;};
+
+setMode('erupt');           // 启动套用喷发模式默认值
+requestAnimationFrame(pump);
+</script>
+</body>
+</html>

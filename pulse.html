@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PULSE · 节奏流体可视化</title>
+<style>
+  :root{--txt:#eaf0ff;--dim:#7e86a8;--card:rgba(16,20,40,.6);--line:rgba(120,140,220,.2);--accent:#ff4d8d;
+    --sans:"Avenir Next","PingFang SC","Helvetica Neue",sans-serif;}
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;font-family:var(--sans);color:var(--txt);background:#070a18}
+  #c{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+  .bar{position:fixed;top:0;left:0;right:0;z-index:10;display:flex;align-items:center;gap:14px;padding:14px 20px}
+  .brand{font-size:17px;font-weight:700;letter-spacing:5px}
+  .brand small{display:block;font-size:9px;letter-spacing:2px;color:var(--dim);text-transform:uppercase;font-weight:400}
+  .pill{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-size:12.5px;
+    cursor:pointer;transition:.18s;color:var(--txt);backdrop-filter:blur(8px);font-weight:500}
+  .pill:hover{border-color:var(--accent);color:var(--accent)}
+  .pill.live{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 3px rgba(255,77,141,.16)}
+  .track{margin-left:auto;font-size:12px;color:var(--dim);max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  input[type=file]{display:none}
+  .ctl{position:fixed;right:18px;bottom:18px;z-index:10;background:var(--card);backdrop-filter:blur(12px);
+    border:1px solid var(--line);border-radius:14px;padding:14px 16px;width:200px}
+  .ctl .f{margin:7px 0}
+  .ctl label{font-size:10px;letter-spacing:1px;color:var(--dim);text-transform:uppercase;display:flex;justify-content:space-between;margin-bottom:6px}
+  .ctl label b{color:var(--accent)}
+  input[type=range]{width:100%;-webkit-appearance:none;height:3px;border-radius:3px;background:rgba(120,140,220,.25);outline:none}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:var(--accent);cursor:pointer;box-shadow:0 0 8px rgba(255,77,141,.6)}
+  .themes{display:flex;gap:6px;margin-top:4px}
+  .themes button{flex:1;border:1px solid var(--line);background:transparent;border-radius:7px;padding:6px 0;color:var(--dim);font-size:11px;cursor:pointer}
+  .themes button.on{border-color:var(--accent);color:var(--accent)}
+  .hello{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:16px;text-align:center;background:rgba(7,10,24,.55);backdrop-filter:blur(4px);transition:opacity .5s}
+  .hello.gone{opacity:0;pointer-events:none}
+  .hello h1{font-size:52px;letter-spacing:10px;font-weight:800;background:linear-gradient(90deg,#ff4d8d,#ffb14d,#4dd0ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .hello p{color:var(--dim);font-size:14px;max-width:400px;line-height:1.7}
+  .hello .big{display:flex;gap:12px;margin-top:6px}
+  .hello .big .pill{padding:13px 26px;font-size:14px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="bar">
+  <div class="brand">PULSE<small>rhythm fluid</small></div>
+  <label class="pill" for="file">🎵 选择音乐</label>
+  <button class="pill" id="mic">🎙 麦克风</button>
+  <div class="track" id="track">拖入音频,或开麦克风</div>
+  <input type="file" id="file" accept="audio/*">
+</div>
+<div class="ctl">
+  <div class="f"><label>灵敏度 <b id="sensV">1.0×</b></label><input type="range" id="sens" min="0.3" max="3" step="0.1" value="1.0"></div>
+  <div class="f"><label>强度 <b id="powV">1.0×</b></label><input type="range" id="pow" min="0.4" max="2.2" step="0.1" value="1.0"></div>
+  <label style="margin-top:8px">配色</label>
+  <div class="themes">
+    <button data-t="0" class="on">霓虹</button><button data-t="1">岩浆</button><button data-t="2">极光</button>
+  </div>
+</div>
+<div class="hello" id="hello">
+  <h1>PULSE</h1>
+  <p>拖入一首歌,或用麦克风让它聆听外放音乐。<br>低音冲击 · 高音火花 · 节拍脉动 —— 跟着节奏一起"打"。</p>
+  <div class="big"><label class="pill" for="file">🎵 选择音乐文件</label><button class="pill" id="mic2">🎙 用麦克风</button></div>
+</div>
+
+<script>
+// ============ 音频 ============
+let audioCtx,analyser,freq,wave,srcNode,audioEl,micStream;
+function ensureCtx(){if(audioCtx)return;audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+  analyser=audioCtx.createAnalyser();analyser.fftSize=2048;analyser.smoothingTimeConstant=0.68;
+  freq=new Uint8Array(analyser.frequencyBinCount);wave=new Uint8Array(analyser.frequencyBinCount);}
+function hideHello(){document.getElementById('hello').classList.add('gone');}
+function playFile(f){ensureCtx();audioCtx.resume();if(srcNode)try{srcNode.disconnect()}catch(e){}if(audioEl)audioEl.pause();
+  audioEl=new Audio(URL.createObjectURL(f));audioEl.loop=true;srcNode=audioCtx.createMediaElementSource(audioEl);
+  srcNode.connect(analyser);analyser.connect(audioCtx.destination);audioEl.play();
+  document.getElementById('track').textContent='♪ '+f.name;hideHello();}
+async function useMic(){ensureCtx();audioCtx.resume();try{micStream=await navigator.mediaDevices.getUserMedia({audio:true});
+  if(srcNode)try{srcNode.disconnect()}catch(e){}if(audioEl)audioEl.pause();srcNode=audioCtx.createMediaStreamSource(micStream);
+  srcNode.connect(analyser);document.getElementById('track').textContent='🎙 麦克风聆听中…';
+  document.getElementById('mic').classList.add('live');hideHello();}catch(e){alert('麦克风失败:'+e.message);}}
+document.getElementById('file').addEventListener('change',e=>{if(e.target.files[0])playFile(e.target.files[0]);});
+document.getElementById('mic').onclick=useMic;document.getElementById('mic2').onclick=useMic;
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',e=>{e.preventDefault();const f=[...e.dataTransfer.files].find(f=>f.type.startsWith('audio'));if(f)playFile(f);});
+
+// ============ 特征提取 ============
+let bass=0,mid=0,treble=0,level=0,beat=0,punch=0,lastBeat=0,bassAvg=0,SENS=1,POW=1;
+function analyze(t){
+  if(!analyser)return;
+  analyser.getByteFrequencyData(freq);analyser.getByteTimeDomainData(wave);
+  let b=0,m=0,tr=0;
+  for(let i=0;i<6;i++)b+=freq[i];      b/=6*255;
+  for(let i=6;i<50;i++)m+=freq[i];     m/=44*255;
+  for(let i=50;i<300;i++)tr+=freq[i];  tr/=250*255;
+  bass+=(b*SENS-bass)*0.3; mid+=(m*SENS-mid)*0.25; treble+=(tr*SENS-treble)*0.25;
+  level+=((b+m+tr)/3*SENS-level)*0.2;
+  bassAvg+=(b-bassAvg)*0.06; beat*=0.9; punch*=0.86;
+  if(b>bassAvg*1.28 && b>0.13 && t-lastBeat>150){beat=1;punch=Math.min(1,punch+0.8);lastBeat=t;shock();
+    const cnt=Math.floor(50+b*260*POW);
+    const roll=Math.random();
+    if(roll<0.4){const dir=Math.random()*Math.PI*2;                    // 定向"喷墨"
+      emit(cnt,5,12+b*18*POW,dir,0.45+Math.random()*0.5);
+      if(Math.random()<0.5)emit(cnt*0.6,5,12+b*16*POW,dir+Math.PI,0.4);}// 偶尔对喷
+    else if(roll<0.6){const d2=Math.random()*Math.PI*2;               // 多束放射
+      for(let j=0;j<4;j++)emit(cnt*0.3,5,11+b*15*POW,d2+j*Math.PI/2,0.25);}
+    else emit(cnt,4,10+b*16*POW,null,0);}                             // 全向迸发
+}
+
+// ============ 画布 ============
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W,H,DPR,CX,CY;
+function resize(){DPR=Math.min(devicePixelRatio,2);W=innerWidth;H=innerHeight;CX=W/2;CY=H/2;
+  cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0);initParticles();
+  ctx.fillStyle='#070a18';ctx.fillRect(0,0,W,H);}
+addEventListener('resize',resize);
+
+// 配色主题
+const THEMES=[
+  {name:'neon', bg:'#070a18', hue:t=>(t*0.01)%360, sat:90, base:320},      // 霓虹:粉紫青循环
+  {name:'lava', bg:'#0d0608', hue:t=>10+Math.sin(t*0.0003)*25, sat:95, base:20},  // 岩浆:红橙金
+  {name:'aurora',bg:'#04101a', hue:t=>150+Math.sin(t*0.0004)*60, sat:80, base:160},// 极光:青绿蓝紫
+];
+let theme=0;
+
+// 粒子:中心发射器(向四周喷射)+ 节拍爆发,无角落偏向
+let parts=[];
+function initParticles(){parts=[];}
+function emit(n,vmin,vmax,dir,spread){
+  if(parts.length>4200)return;
+  for(let i=0;i<n;i++){
+    const a = (dir==null) ? Math.random()*Math.PI*2 : dir+(Math.random()*2-1)*spread;
+    const sp=vmin+Math.random()*(vmax-vmin);
+    const r0=Math.random()*8;
+    parts.push({x:CX+Math.cos(a)*r0,y:CY+Math.sin(a)*r0,
+      vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,
+      life:1,decay:0.006+Math.random()*0.013,
+      h:a/(2*Math.PI),sz:0.8+Math.random()*1.9,
+      spin:(Math.random()<0.5?-1:1)*(0.15+Math.random()*0.5)});
+  }
+}
+function flow(x,y,t){ // 仅作轻微涡流扰动(让轨迹略弯,不产生净漂移)
+  return (Math.sin(x*0.004+t*0.0005)+Math.cos(y*0.0045-t*0.0006))*Math.PI;
+}
+
+// 节拍冲击波
+let shocks=[];
+function shock(){shocks.push({r:20,max:Math.max(W,H)*0.7,a:0.9});}
+
+function frame(t){
+  requestAnimationFrame(frame);
+  analyze(t);
+  const TH=THEMES[theme];
+  // 拖尾淡出(深色底,留烟雾轨迹)。低音越强淡出越少→拖尾更长更猛
+  ctx.globalCompositeOperation='source-over';
+  ctx.fillStyle=TH.bg;ctx.globalAlpha=0.10+0.10*(1-bass);ctx.fillRect(0,0,W,H);ctx.globalAlpha=1;
+
+  // 节拍脉冲:整体轻微缩放(冲击感)
+  const sc=1+punch*0.04*POW;
+  ctx.save();ctx.translate(CX,CY);ctx.scale(sc,sc);ctx.translate(-CX,-CY);
+
+  // ---- 粒子:持续喷射 + 衰减 ----
+  emit(Math.floor(1+level*18*POW), 0.6+level*2, 2+level*6, null, 0);   // 平时从中心徐徐喷出
+  ctx.globalCompositeOperation='lighter';
+  for(let i=parts.length-1;i>=0;i--){
+    const p=parts[i];
+    // 切向涡旋(灵动旋转,净位移≈0) + 高音随机抖动(零均值,无方向偏置)
+    const dx=p.x-CX,dy=p.y-CY,d=Math.hypot(dx,dy)||1;
+    p.vx+=(-dy/d)*p.spin*(0.12+mid*0.5); p.vy+=(dx/d)*p.spin*(0.12+mid*0.5);
+    p.vx+=(Math.random()-0.5)*treble*1.6; p.vy+=(Math.random()-0.5)*treble*1.6;
+    p.vx*=0.984; p.vy*=0.984; p.x+=p.vx; p.y+=p.vy;
+    p.life-=p.decay*(1+level*0.4);
+    if(p.life<=0||p.x<-40||p.x>W+40||p.y<-40||p.y>H+40){parts[i]=parts[parts.length-1];parts.pop();continue;}
+    const sp=Math.hypot(p.vx,p.vy);
+    const hue=(TH.hue(t)+p.h*120+sp*20)%360;
+    const li=48+Math.min(38,sp*10)+treble*22;          // 快/高音→更亮更白
+    const al=p.life*(0.22+level*0.55);
+    const r=p.sz*(1+(1-p.life)*1.6+level*1.0);
+    ctx.fillStyle=`hsla(${hue},${TH.sat}%,${li}%,${al})`;
+    ctx.beginPath();ctx.arc(p.x,p.y,r,0,7);ctx.fill();
+  }
+
+  // ---- 冲击波环 ----
+  for(const s of shocks){s.r+=14*POW;s.a*=0.94;
+    ctx.strokeStyle=`hsla(${TH.base},${TH.sat}%,70%,${s.a*0.5})`;ctx.lineWidth=2+s.a*4;
+    ctx.beginPath();ctx.arc(CX,CY,s.r,0,7);ctx.stroke();}
+  shocks=shocks.filter(s=>s.a>0.05&&s.r<s.max);
+
+  // ---- 中心环形频谱(频率振动) ----
+  if(analyser){
+    const P=96, R0=Math.min(W,H)*(0.12+bass*0.06);
+    for(let i=0;i<P;i++){
+      const bin=Math.floor(i/P*200)+2; const v=freq[bin]/255;
+      const len=v*SENS*Math.min(W,H)*0.30*POW;
+      for(const dir of [1,-1]){
+        const ang=dir*(i/P)*Math.PI*2 - Math.PI/2 + t*0.0002;
+        const x1=CX+Math.cos(ang)*R0,y1=CY+Math.sin(ang)*R0;
+        const x2=CX+Math.cos(ang)*(R0+len),y2=CY+Math.sin(ang)*(R0+len);
+        const hue=(TH.hue(t)+i/P*80+v*60)%360;
+        ctx.strokeStyle=`hsla(${hue},${TH.sat}%,${58+v*22}%,${0.5+v*0.5})`;
+        ctx.lineWidth=2+v*4;ctx.lineCap='round';
+        ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+      }
+    }
+    // 中心核(随低音脉动)
+    const cr=R0*(0.55+punch*0.5);
+    const g=ctx.createRadialGradient(CX,CY,0,CX,CY,cr);
+    g.addColorStop(0,`hsla(${TH.base},${TH.sat}%,80%,${0.5+bass*0.5})`);
+    g.addColorStop(1,`hsla(${TH.base},${TH.sat}%,60%,0)`);
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(CX,CY,cr,0,7);ctx.fill();
+  }
+
+  // 节拍闪光
+  if(beat>0.4){ctx.fillStyle=`hsla(${THEMES[theme].base},90%,80%,${beat*0.10})`;ctx.fillRect(0,0,W,H);}
+
+  ctx.restore();
+  ctx.globalCompositeOperation='source-over';
+}
+
+// ============ 交互 ============
+document.querySelectorAll('.themes button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.themes button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');theme=+b.dataset.t;ctx.fillStyle=THEMES[theme].bg;ctx.fillRect(0,0,W,H);});
+document.getElementById('sens').oninput=e=>{SENS=+e.target.value;document.getElementById('sensV').textContent=SENS.toFixed(1)+'×';};
+document.getElementById('pow').oninput=e=>{POW=+e.target.value;document.getElementById('powV').textContent=POW.toFixed(1)+'×';};
+
+resize();requestAnimationFrame(frame);
+</script>
+</body>
+</html>

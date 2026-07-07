@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LUMEN · 音乐可视化 · 风格对比</title>
+<style>
+  :root{
+    --ink:#3a3a44; --dim:#8a8a98; --card:rgba(255,255,255,.62); --line:rgba(120,120,140,.18);
+    --accent:#ff8a5c;
+    --sans:"Avenir Next","PingFang SC","Helvetica Neue",sans-serif;
+    --serif:"Georgia","Songti SC",serif;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;font-family:var(--sans);color:var(--ink);background:#f4efe6}
+  #c{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+
+  /* 顶栏 */
+  .bar{position:fixed;top:0;left:0;right:0;z-index:10;display:flex;align-items:center;gap:16px;
+    padding:16px 22px;background:linear-gradient(to bottom,rgba(255,255,255,.5),rgba(255,255,255,0));backdrop-filter:blur(2px)}
+  .brand{font-family:var(--serif);font-size:20px;letter-spacing:3px}
+  .brand small{display:block;font-family:var(--sans);font-size:9.5px;letter-spacing:2px;color:var(--dim);text-transform:uppercase}
+  .src{display:flex;gap:8px;margin-left:6px}
+  .pill{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-size:12.5px;
+    cursor:pointer;transition:.18s;color:var(--ink);backdrop-filter:blur(8px);font-weight:500}
+  .pill:hover{border-color:var(--accent);color:var(--accent)}
+  .pill.live{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 3px rgba(255,138,92,.12)}
+  .track{margin-left:auto;font-size:12px;color:var(--dim);max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* 风格切换 */
+  .styles{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:10;display:flex;gap:8px;
+    background:var(--card);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:999px;padding:6px}
+  .styles button{border:none;background:transparent;color:var(--ink);padding:9px 18px;border-radius:999px;font-size:13px;
+    font-family:var(--sans);cursor:pointer;transition:.2s;font-weight:500;white-space:nowrap}
+  .styles button.on{background:var(--ink);color:#fff}
+  .styles button:not(.on):hover{color:var(--accent)}
+
+  /* 灵敏度 */
+  .sens{position:fixed;right:22px;bottom:90px;z-index:10;background:var(--card);backdrop-filter:blur(10px);
+    border:1px solid var(--line);border-radius:12px;padding:12px 14px;width:150px}
+  .sens label{font-size:10px;letter-spacing:1px;color:var(--dim);text-transform:uppercase;display:flex;justify-content:space-between;margin-bottom:7px}
+  .sens label b{color:var(--accent)}
+  input[type=range]{width:100%;-webkit-appearance:none;height:3px;border-radius:3px;background:rgba(120,120,140,.25);outline:none}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:var(--accent);cursor:pointer;box-shadow:0 2px 6px rgba(255,138,92,.5)}
+
+  /* 启动提示 */
+  .hello{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:18px;text-align:center;background:rgba(244,239,230,.4);backdrop-filter:blur(3px);transition:opacity .5s}
+  .hello.gone{opacity:0;pointer-events:none}
+  .hello h1{font-family:var(--serif);font-size:40px;letter-spacing:4px;font-weight:400}
+  .hello p{color:var(--dim);font-size:14px;max-width:380px;line-height:1.7}
+  .hello .big{display:flex;gap:12px;margin-top:8px}
+  .hello .big .pill{padding:13px 26px;font-size:14px}
+  input[type=file]{display:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="bar">
+  <div class="brand">LUMEN<small>music visualizer</small></div>
+  <div class="src">
+    <label class="pill" for="file">🎵 选择音乐</label>
+    <button class="pill" id="mic">🎙 麦克风</button>
+  </div>
+  <div class="track" id="track">拖入音频文件,或点上方按钮</div>
+  <input type="file" id="file" accept="audio/*">
+</div>
+
+<div class="sens">
+  <label>灵敏度 <b id="sensV">1.0×</b></label>
+  <input type="range" id="sens" min="0.3" max="3" step="0.1" value="1.0">
+</div>
+
+<div class="styles">
+  <button data-m="silk" class="on">晨光绸带</button>
+  <button data-m="water">水彩涟漪</button>
+  <button data-m="pollen">粒子花园</button>
+  <button data-m="radial">绽放花轮</button>
+</div>
+
+<div class="hello" id="hello">
+  <h1>LUMEN</h1>
+  <p>拖入一首歌(MP3/WAV…),或用麦克风让它聆听外放的音乐。<br>左下角随时切换 4 种视觉风格对比。</p>
+  <div class="big">
+    <label class="pill" for="file">🎵 选择音乐文件</label>
+    <button class="pill" id="mic2">🎙 用麦克风</button>
+  </div>
+</div>
+
+<script>
+// ===================== 音频分析 =====================
+let audioCtx, analyser, freq, wave, srcNode, audioEl, micStream;
+let started=false;
+function ensureCtx(){
+  if(audioCtx) return;
+  audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+  analyser=audioCtx.createAnalyser();
+  analyser.fftSize=2048; analyser.smoothingTimeConstant=0.82;
+  freq=new Uint8Array(analyser.frequencyBinCount);   // 1024
+  wave=new Uint8Array(analyser.frequencyBinCount);
+}
+function hideHello(){document.getElementById('hello').classList.add('gone');started=true;}
+
+function playFile(file){
+  ensureCtx();audioCtx.resume();
+  if(srcNode)try{srcNode.disconnect()}catch(e){}
+  if(audioEl)audioEl.pause();
+  audioEl=new Audio(URL.createObjectURL(file));audioEl.crossOrigin='anonymous';audioEl.loop=true;
+  srcNode=audioCtx.createMediaElementSource(audioEl);
+  srcNode.connect(analyser);analyser.connect(audioCtx.destination);
+  audioEl.play();
+  document.getElementById('track').textContent='♪ '+file.name;
+  hideHello();
+}
+async function useMic(){
+  ensureCtx();audioCtx.resume();
+  try{
+    micStream=await navigator.mediaDevices.getUserMedia({audio:true});
+    if(srcNode)try{srcNode.disconnect()}catch(e){}
+    if(audioEl)audioEl.pause();
+    srcNode=audioCtx.createMediaStreamSource(micStream);
+    srcNode.connect(analyser);                 // 不连 destination,避免啸叫
+    document.getElementById('track').textContent='🎙 麦克风聆听中…';
+    document.getElementById('mic').classList.add('live');
+    hideHello();
+  }catch(e){alert('麦克风授权失败或被拒绝:'+e.message);}
+}
+document.getElementById('file').addEventListener('change',e=>{if(e.target.files[0])playFile(e.target.files[0]);});
+document.getElementById('mic').onclick=useMic;
+document.getElementById('mic2').onclick=useMic;
+// 拖拽
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',e=>{e.preventDefault();const f=[...e.dataTransfer.files].find(f=>f.type.startsWith('audio'));if(f)playFile(f);});
+
+// 提取频段特征(带平滑)
+let bass=0,mid=0,treble=0,level=0,beat=0,lastBeat=0,bassAvg=0;
+let SENS=1.0;
+function analyze(t){
+  if(!analyser){return;}
+  analyser.getByteFrequencyData(freq);analyser.getByteTimeDomainData(wave);
+  const n=freq.length;
+  let b=0,m=0,tr=0;
+  for(let i=0;i<8;i++)b+=freq[i];          b/=8*255;
+  for(let i=8;i<60;i++)m+=freq[i];         m/=52*255;
+  for(let i=60;i<400;i++)tr+=freq[i];      tr/=340*255;
+  const lv=(b*1.2+m+tr*0.8)/3;
+  // 平滑
+  bass+=(b*SENS-bass)*0.25; mid+=(m*SENS-mid)*0.2; treble+=(tr*SENS-treble)*0.2; level+=(lv*SENS-level)*0.18;
+  // 节拍:低频突增
+  bassAvg+=(b-bassAvg)*0.05;
+  beat*=0.88;
+  if(b>bassAvg*1.35 && b>0.18 && t-lastBeat>180){beat=1;lastBeat=t;onBeat();}
+}
+
+// ===================== 画布 =====================
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W,H,DPR;
+function resize(){DPR=Math.min(devicePixelRatio,2);W=innerWidth;H=innerHeight;
+  cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0);initParticles();paintBg();}
+addEventListener('resize',resize);
+
+let mode='silk';
+function paintBg(){ // 切换/初始铺底
+  if(mode==='silk'){const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#ffe6cf');g.addColorStop(.5,'#ffeede');g.addColorStop(1,'#cfe8ff');ctx.fillStyle=g;}
+  else if(mode==='water')ctx.fillStyle='#fbf7ee';
+  else if(mode==='pollen'){const g=ctx.createRadialGradient(W/2,H*0.42,0,W/2,H*0.42,Math.max(W,H)*0.75);g.addColorStop(0,'#fff7ec');g.addColorStop(1,'#fce8d6');ctx.fillStyle=g;}
+  else{const g=ctx.createRadialGradient(W/2,H/2,0,W/2,H/2,Math.max(W,H)*0.6);g.addColorStop(0,'#fef6e6');g.addColorStop(1,'#f3e4cd');ctx.fillStyle=g;}
+  ctx.fillRect(0,0,W,H);
+}
+
+// ---- 模式 1:晨光绸带 ----
+const ribbons=[
+  {hue:18,sat:90,li:66,amp:0.10,sp:0.6,ph:0,band:'bass',y:0.32},
+  {hue:42,sat:88,li:70,amp:0.08,sp:0.9,ph:2,band:'mid', y:0.46},
+  {hue:160,sat:55,li:72,amp:0.07,sp:1.2,ph:4,band:'treble',y:0.60},
+  {hue:205,sat:80,li:74,amp:0.09,sp:0.75,ph:1,band:'mid',y:0.72},
+];
+function drawSilk(t){
+  const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#ffe6cf');g.addColorStop(.5,'#fff2e6');g.addColorStop(1,'#d3e9ff');
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  ctx.globalCompositeOperation='source-over';
+  ribbons.forEach((r,k)=>{
+    const e=r.band==='bass'?bass:r.band==='mid'?mid:treble;
+    const amp=H*(r.amp+e*0.22);
+    const baseY=H*r.y;
+    ctx.beginPath();ctx.moveTo(-20,baseY);
+    for(let x=-20;x<=W+20;x+=10){
+      const ph=t*0.0006*r.sp+r.ph;
+      const y=baseY+Math.sin(x*0.006+ph)*amp+Math.sin(x*0.02-ph*1.7)*amp*0.35*(1+treble*2);
+      ctx.lineTo(x,y);
+    }
+    ctx.lineTo(W+20,baseY+amp+H*0.25);ctx.lineTo(-20,baseY+amp+H*0.25);ctx.closePath();
+    const grad=ctx.createLinearGradient(0,baseY-amp,0,baseY+amp+H*0.25);
+    grad.addColorStop(0,`hsla(${r.hue},${r.sat}%,${r.li}%,${0.55+e*0.3})`);
+    grad.addColorStop(1,`hsla(${r.hue+15},${r.sat}%,${r.li+8}%,0)`);
+    ctx.fillStyle=grad;ctx.fill();
+  });
+  // 漂浮光点
+  ctx.globalCompositeOperation='lighter';
+  for(let i=0;i<24;i++){const x=(i*137.5+t*0.02)%W;const y=H*0.2+Math.sin(i*1.3+t*0.001)*H*0.3+H*0.3;
+    const s=1+level*4*((i%5)+1)*0.4;ctx.fillStyle=`rgba(255,240,210,${0.15+level*0.3})`;
+    ctx.beginPath();ctx.arc(x,y,s,0,7);ctx.fill();}
+  ctx.globalCompositeOperation='source-over';
+}
+
+// ---- 模式 2:水彩涟漪 ----
+let ripples=[];
+function drawWater(t){
+  ctx.fillStyle='rgba(251,247,238,0.10)';ctx.fillRect(0,0,W,H);     // 缓慢淡出
+  ctx.globalCompositeOperation='multiply';
+  ripples.forEach(rp=>{rp.r+=rp.vr;rp.a*=0.975;
+    const g=ctx.createRadialGradient(rp.x,rp.y,rp.r*0.6,rp.x,rp.y,rp.r);
+    g.addColorStop(0,`hsla(${rp.hue},70%,72%,0)`);
+    g.addColorStop(0.8,`hsla(${rp.hue},65%,68%,${rp.a*0.5})`);
+    g.addColorStop(1,`hsla(${rp.hue},70%,72%,0)`);
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(rp.x,rp.y,rp.r,0,7);ctx.fill();
+  });
+  ripples=ripples.filter(r=>r.a>0.03&&r.r<r.max);
+  ctx.globalCompositeOperation='source-over';
+  // 中心随律动的柔光花
+  const R=40+level*220;const g=ctx.createRadialGradient(W/2,H/2,0,W/2,H/2,R);
+  g.addColorStop(0,`hsla(${(t*0.02)%360},65%,75%,${0.25+level*0.3})`);g.addColorStop(1,'hsla(0,0%,100%,0)');
+  ctx.globalCompositeOperation='multiply';ctx.fillStyle=g;ctx.beginPath();ctx.arc(W/2,H/2,R,0,7);ctx.fill();
+  ctx.globalCompositeOperation='source-over';
+}
+
+// ---- 模式 3:粒子花园 ----
+let parts=[];
+function initParticles(){parts=[];for(let i=0;i<560;i++)parts.push({
+  x:Math.random()*W,y:Math.random()*H,vx:0,vy:0,
+  hue:[42,28,335,150,200][i%5],size:1.5+Math.random()*2.5,ph:Math.random()*6.28});}
+function drawPollen(t){
+  ctx.fillStyle='rgba(255,247,236,0.16)';ctx.fillRect(0,0,W,H);
+  ctx.globalCompositeOperation='lighter';
+  const cx=W/2,cy=H*0.5;
+  parts.forEach(p=>{
+    // 轻盈漂浮 + 节拍向外推
+    p.ph+=0.01+treble*0.05;
+    p.vx+=Math.cos(p.ph)*0.05; p.vy+=Math.sin(p.ph*1.1)*0.05;
+    const dx=p.x-cx,dy=p.y-cy,d=Math.hypot(dx,dy)||1;
+    p.vx+=(dx/d)*beat*6*level; p.vy+=(dy/d)*beat*6*level;     // 节拍炸开
+    p.vx*=0.94;p.vy*=0.94;p.x+=p.vx+Math.sin(t*0.001+p.ph)*0.3;p.y+=p.vy;
+    if(p.x<0)p.x+=W;if(p.x>W)p.x-=W;if(p.y<0)p.y+=H;if(p.y>H)p.y-=H;
+    const s=p.size*(1+level*2.5);const a=0.25+level*0.5;
+    const g=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,s*4);
+    g.addColorStop(0,`hsla(${p.hue},90%,68%,${a})`);g.addColorStop(1,`hsla(${p.hue},90%,68%,0)`);
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,s*4,0,7);ctx.fill();
+  });
+  ctx.globalCompositeOperation='source-over';
+}
+
+// ---- 模式 4:绽放花轮 ----
+function drawRadial(t){
+  paintBg();
+  const cx=W/2,cy=H/2,P=72,base=Math.min(W,H)*0.10,rot=t*0.00015;
+  const inner=base*(1+level*0.9);
+  ctx.lineCap='round';
+  for(let i=0;i<P;i++){
+    const bin=Math.floor(i/P*180)+2;const v=freq?freq[bin]/255:0;
+    const len=base*0.4+v*SENS*Math.min(W,H)*0.34;
+    for(const dir of [1,-1]){
+      const ang=rot+dir*(i/P)*Math.PI*2;
+      const x1=cx+Math.cos(ang)*inner,y1=cy+Math.sin(ang)*inner;
+      const x2=cx+Math.cos(ang)*(inner+len),y2=cy+Math.sin(ang)*(inner+len);
+      const hue=28+i/P*60;          // 金→珊瑚
+      ctx.strokeStyle=`hsla(${hue},85%,${60-v*10}%,${0.55+v*0.4})`;
+      ctx.lineWidth=2+v*5;
+      ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+    }
+  }
+  // 中心柔光
+  const g=ctx.createRadialGradient(cx,cy,0,cx,cy,inner*1.4);
+  g.addColorStop(0,`hsla(35,90%,72%,${0.5+level*0.4})`);g.addColorStop(1,'hsla(35,90%,72%,0)');
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(cx,cy,inner*1.4,0,7);ctx.fill();
+}
+
+function onBeat(){
+  if(mode==='water'){const hue=[12,40,200,330,150][Math.floor(Math.random()*5)];
+    ripples.push({x:W*(0.2+Math.random()*0.6),y:H*(0.2+Math.random()*0.6),r:8,vr:2.4+level*5,max:Math.min(W,H)*0.5,a:0.9,hue});}
+}
+
+// ===================== 主循环 =====================
+function frame(t){
+  requestAnimationFrame(frame);
+  analyze(t);
+  if(mode==='silk')drawSilk(t);
+  else if(mode==='water')drawWater(t);
+  else if(mode==='pollen')drawPollen(t);
+  else drawRadial(t);
+}
+
+// ===================== 交互 =====================
+document.querySelectorAll('.styles button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.styles button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');mode=b.dataset.m;ripples=[];paintBg();
+});
+const sl=document.getElementById('sens');
+sl.oninput=e=>{SENS=+e.target.value;document.getElementById('sensV').textContent=SENS.toFixed(1)+'×';};
+
+resize();paintBg();requestAnimationFrame(frame);
+</script>
+</body>
+</html>

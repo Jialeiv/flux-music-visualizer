@@ -1,0 +1,6 @@
+# scratch / tooling
+.DS_Store
+.playwright-mcp/
+.omc/
+flux_*.jpg
+*.tmp

@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ANIMAP · 节奏地图(确定性音画同步)</title>
+<style>
+  :root{--txt:#eaf0ff;--dim:#8890b4;--card:rgba(12,14,26,.62);--line:rgba(150,160,210,.22);--accent:#8fb6ff;
+    --sans:"Avenir Next","PingFang SC","Helvetica Neue",sans-serif;--mono:"SF Mono","JetBrains Mono",ui-monospace,monospace}
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:#000;color:var(--txt);font-family:var(--sans)}
+  canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+  .bar{position:fixed;top:0;left:0;right:0;z-index:10;display:flex;align-items:center;gap:12px;padding:13px 20px;
+    background:linear-gradient(to bottom,rgba(0,0,0,.5),transparent)}
+  .brand{font-size:16px;font-weight:700;letter-spacing:4px}
+  .brand small{display:block;font-size:9px;letter-spacing:2px;color:var(--dim);text-transform:uppercase;font-weight:400}
+  .pill{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:8px 15px;font-size:12.5px;
+    cursor:pointer;transition:.18s;color:var(--txt);backdrop-filter:blur(8px);font-weight:500;text-decoration:none;display:inline-block}
+  .pill:hover{border-color:var(--accent);color:var(--accent)}
+  .back{margin-right:4px}
+  .track{margin-left:auto;font-size:12px;color:var(--dim);max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}
+  input[type=file]{display:none}
+  /* 底部播放条 */
+  .pb{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:10;display:none;align-items:center;gap:14px;
+    background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 16px;backdrop-filter:blur(10px);width:min(620px,86vw)}
+  body.playing .pb{display:flex}
+  .pb button{background:transparent;border:1px solid var(--line);color:var(--txt);border-radius:8px;width:34px;height:30px;cursor:pointer;font-size:13px}
+  .pb button:hover{border-color:var(--accent);color:var(--accent)}
+  .seek{flex:1;height:5px;border-radius:5px;background:rgba(150,160,210,.18);position:relative;cursor:pointer;overflow:hidden}
+  .seek .fill{position:absolute;left:0;top:0;bottom:0;width:0;background:linear-gradient(90deg,#5e7bff,#8fb6ff)}
+  .tt{font-family:var(--mono);font-size:11px;color:var(--dim);min-width:88px;text-align:right}
+  /* 中央信息/分析进度 */
+  .hud{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
+    text-align:center;background:rgba(0,0,0,.55);backdrop-filter:blur(5px);transition:opacity .45s}
+  .hud.gone{opacity:0;pointer-events:none}
+  .hud h1{font-size:44px;letter-spacing:9px;font-weight:800;background:linear-gradient(90deg,#5e7bff,#8fb6ff,#cfe0ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .hud p{color:var(--dim);font-size:13.5px;max-width:480px;line-height:1.75}
+  .hud .big{display:flex;gap:12px;margin-top:4px;flex-wrap:wrap;justify-content:center}
+  .hud .big .pill{padding:12px 22px;font-size:13.5px}
+  .prog{width:300px;height:6px;border-radius:6px;background:rgba(150,160,210,.18);overflow:hidden;display:none}
+  .prog .pf{height:100%;width:0;background:linear-gradient(90deg,#5e7bff,#8fb6ff);transition:width .1s}
+  .stat{font-family:var(--mono);font-size:12px;color:var(--accent);letter-spacing:1px;min-height:16px}
+  .note{position:fixed;left:22px;bottom:18px;z-index:10;font-family:var(--mono);font-size:11px;color:rgba(140,150,190,.6);letter-spacing:1px;display:none}
+  body.playing .note{display:block}
+</style>
+</head>
+<body>
+<canvas></canvas>
+<div class="bar">
+  <a class="pill back" href="index.html">← FLUX</a>
+  <div class="brand">ANIMAP<small>rhythm map · synced</small></div>
+  <label class="pill" for="file">🎵 选择歌曲</label>
+  <button class="pill sample" data-url="samples/song1.mp3" data-n="样曲1·电子">▶ 样曲1</button>
+  <button class="pill sample" data-url="samples/song5.mp3" data-n="样曲2">▶ 样曲2</button>
+  <button class="pill sample" data-url="samples/song8.mp3" data-n="样曲3">▶ 样曲3</button>
+  <button class="pill sample" data-url="samples/beethoven.ogg" data-n="贝多芬·第五">▶ 贝多芬</button>
+  <div class="track" id="track">选首歌 → 自动分析谱面 → 小球随拍下落</div>
+  <input type="file" id="file" accept="audio/*">
+</div>
+
+<div class="hud" id="hud">
+  <h1>ANIMAP</h1>
+  <p>和 FLUX 的实时反应不同:这里**先把整首歌离线分析成"节奏谱面"**,再让一颗光球沿确定轨迹下落、<br>在每个节拍点**准点撞击**对应的盘——撞击严格锁定音乐时间轴,帧级同步。</p>
+  <div class="prog" id="prog"><div class="pf" id="pf"></div></div>
+  <div class="stat" id="stat"></div>
+  <div class="big">
+    <label class="pill" for="file">🎵 选择歌曲文件</label>
+    <button class="pill sample" data-url="samples/song1.mp3" data-n="样曲1·电子">▶ 样曲1(电子)</button>
+    <button class="pill sample" data-url="samples/beethoven.ogg" data-n="贝多芬·第五">▶ 贝多芬</button>
+  </div>
+  <p style="font-size:11.5px;opacity:.7">提示:鼓点清晰的电子乐效果最直观。分析需要 1~3 秒。</p>
+</div>
+
+<div class="pb" id="pb">
+  <button id="pp">⏸</button>
+  <button id="rs">⏮</button>
+  <div class="seek" id="seek"><div class="fill" id="seekFill"></div></div>
+  <div class="tt" id="tt">0:00 / 0:00</div>
+</div>
+<div class="note" id="bottomNote">audio: idle · via webaudio</div>
+
+<script src="vendor/three/three.min.js"></script>
+<script src="vendor/three/shaders/CopyShader.js"></script>
+<script src="vendor/three/postprocessing/EffectComposer.js"></script>
+<script src="vendor/three/postprocessing/ShaderPass.js"></script>
+<script src="vendor/three/postprocessing/RenderPass.js"></script>
+<script src="vendor/three/shaders/LuminosityHighPassShader.js"></script>
+<script src="vendor/three/postprocessing/UnrealBloomPass.js"></script>
+<script src="vendor/three/shaders/AfterimageShader.js"></script>
+<script src="vendor/three/postprocessing/AfterimagePass.js"></script>
+<script>
+// ============================================================================
+// ANIMAP — 确定性"节奏地图"音画同步
+//  原理(与 FLUX 实时反应完全不同):
+//   1) 离线把整首歌解码 → 短时 FFT → 频谱通量 onset 检测 → 生成带时间戳的谱面 [{t,lane,strength}]
+//   2) 按谱面把"盘"摆在光球已知下落路径的对应位置上(y = -V·t),所以撞击天然准点
+//   3) 播放时一切由 audioEl.currentTime 驱动(不靠 rAF 累积)→ 帧级锁定音乐时间轴
+// ============================================================================
+
+// ---------- 紧凑 FFT(迭代 radix-2 Cooley–Tukey,原地) ----------
+function fft(re,im){
+  const n=re.length;
+  for(let i=1,j=0;i<n;i++){ let bit=n>>1; for(;j&bit;bit>>=1) j^=bit; j^=bit;
+    if(i<j){ const tr=re[i];re[i]=re[j];re[j]=tr; const ti=im[i];im[i]=im[j];im[j]=ti; } }
+  for(let len=2;len<=n;len<<=1){ const ang=-2*Math.PI/len, wr=Math.cos(ang), wi=Math.sin(ang);
+    for(let i=0;i<n;i+=len){ let cwr=1,cwi=0;
+      for(let k=0;k<len/2;k++){ const a=i+k, b=i+k+(len>>1);
+        const tr=re[b]*cwr-im[b]*cwi, ti=re[b]*cwi+im[b]*cwr;
+        re[b]=re[a]-tr; im[b]=im[a]-ti; re[a]+=tr; im[a]+=ti;
+        const ncwr=cwr*wr-cwi*wi; cwi=cwr*wi+cwi*wr; cwr=ncwr; } } }
+}
+// ---------- 离线分析:整首歌 → 谱面 ----------
+function analyzeSong(buf){
+  const sr=buf.sampleRate;
+  // 混单声道
+  let data;
+  if(buf.numberOfChannels>1){ const a=buf.getChannelData(0),b=buf.getChannelData(1);
+    data=new Float32Array(a.length); for(let i=0;i<a.length;i++) data[i]=(a[i]+b[i])*0.5; }
+  else data=buf.getChannelData(0);
+  const N=2048, hop=512, half=N>>1, binHz=sr/N;
+  const win=new Float32Array(N); for(let i=0;i<N;i++) win[i]=0.5-0.5*Math.cos(2*Math.PI*i/(N-1));
+  const nFrames=Math.max(0,Math.floor((data.length-N)/hop));
+  const re=new Float32Array(N), im=new Float32Array(N), prevMag=new Float32Array(half);
+  const flux=new Float32Array(nFrames);
+  const fbB=new Float32Array(nFrames), fbM=new Float32Array(nFrames), fbH=new Float32Array(nFrames);
+  for(let f=0; f<nFrames; f++){
+    const off=f*hop;
+    for(let i=0;i<N;i++){ re[i]=data[off+i]*win[i]; im[i]=0; }
+    fft(re,im);
+    let fl=0,b=0,m=0,h=0;
+    for(let k=1;k<half;k++){ const mag=Math.hypot(re[k],im[k]); const d=mag-prevMag[k]; const pos=d>0?d:0;
+      fl+=pos; const hz=k*binHz; if(hz<200)b+=pos; else if(hz<2000)m+=pos; else h+=pos; prevMag[k]=mag; }
+    flux[f]=fl; fbB[f]=b; fbM[f]=m; fbH[f]=h;
+  }
+  // 逐频段独立 onset:每个频段相对"自身"的能量做自适应阈值 → 低/中/高三轨均衡,
+  // 不再因高频宽带瞬态最大就全挤进高频轨(这是之前三轨严重失衡的根因)。
+  const frameT=hop/sr;
+  function pick(arr,lane,minGap){ const out=[],W=10;
+    for(let f=2;f<nFrames-2;f++){ let mean=0,c=0; for(let j=Math.max(0,f-W);j<=Math.min(nFrames-1,f+W);j++){mean+=arr[j];c++;} mean/=c||1;
+      if(arr[f]>mean*2.1+1e-6 && arr[f]>=arr[f-1] && arr[f]>arr[f+1] && arr[f]>=arr[f-2]){
+        const t=f*frameT; if(out.length===0||t-out[out.length-1].t>minGap)
+          out.push({t,lane,strength:Math.min(1,arr[f]/(mean*4+1e-6))}); } }
+    return out; }
+  let onsets=pick(fbB,0,0.34).concat(pick(fbM,1,0.42),pick(fbH,2,0.36));
+  onsets.sort((a,b)=>a.t-b.t);
+  // 去重:极近(<0.07s)的两拍只留更强,避免同一瞬间多轨堆太满
+  const merged=[]; for(const o of onsets){ const last=merged[merged.length-1];
+    if(last && o.t-last.t<0.07){ if(o.strength>last.strength) merged[merged.length-1]=o; } else merged.push(o); }
+  onsets=merged;
+  // BPM:优先用低音(踩点)间隔中位数,更贴节拍网格
+  let bpm=0; const bassOn=onsets.filter(o=>o.lane===0), src=bassOn.length>8?bassOn:onsets;
+  if(src.length>4){ const iv=[]; for(let i=1;i<src.length;i++) iv.push(src[i].t-src[i-1].t);
+    iv.sort((a,b)=>a-b); const med=iv[iv.length>>1]; if(med>0){ bpm=60/med; while(bpm<70)bpm*=2; while(bpm>180)bpm/=2; } }
+  return {onsets, duration:buf.duration, bpm:Math.round(bpm)};
+}
+
+// ---------- three.js 场景 ----------
+const LANE_X=[-3.6,0,3.6];                         // 低/中/高 声部三条轨道
+const LANE_COL=[0x3b6cff,0x9a6cff,0x4fe0ff];       // 深蓝 / 紫 / 青(冷色,呼应参考)
+const V=6.0;                                       // 下落速度(单位/秒)→ y = -V·t
+let renderer,scene,cam,composer,bloom,after,ball,ballSpr,flareTex,pads=[],chart=null;
+let nextHit=0, playing=false;
+let tail=[],TAILN=16,tailHist=[];                  // 彗尾
+let particles,partPos,partColBase,partLife,partVel,partHead=0,PNUM=0;  // 命中迸发粒子池
+function makeFlareTex(){
+  const s=128,cv=document.createElement('canvas');cv.width=cv.height=s;const c=cv.getContext('2d');
+  const g=c.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);
+  g.addColorStop(0,'rgba(255,255,255,1)');g.addColorStop(.18,'rgba(225,235,255,.9)');
+  g.addColorStop(.5,'rgba(150,180,255,.25)');g.addColorStop(1,'rgba(120,150,255,0)');
+  c.fillStyle=g;c.fillRect(0,0,s,s);return new THREE.CanvasTexture(cv);
+}
+function initThree(){
+  renderer=new THREE.WebGLRenderer({canvas:document.querySelector('canvas'),antialias:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.setSize(innerWidth,innerHeight);
+  scene=new THREE.Scene(); scene.fog=new THREE.FogExp2(0x000008,0.018);
+  cam=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,0.1,400);
+  scene.add(new THREE.AmbientLight(0x223044,0.7));
+  const key=new THREE.PointLight(0xbcd0ff,0.9,0); key.position.set(2,6,8); scene.add(key);
+  flareTex=makeFlareTex();
+  // 光球(主角彗星):纯亮核心 + 青白光晕,辨识度高于被击盘
+  ball=new THREE.Mesh(new THREE.SphereGeometry(0.32,32,32), new THREE.MeshBasicMaterial({color:0xeaf6ff}));
+  ballSpr=new THREE.Sprite(new THREE.SpriteMaterial({map:flareTex,color:0xbfe6ff,transparent:true,opacity:0.7,blending:THREE.AdditiveBlending,depthWrite:false}));
+  ballSpr.scale.setScalar(1.7); ball.add(ballSpr); scene.add(ball);
+  // 彗尾:一串渐隐光斑记录球最近经过的位置
+  for(let i=0;i<TAILN;i++){ const s=new THREE.Sprite(new THREE.SpriteMaterial({map:flareTex,color:0x9fd2ff,transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false}));
+    s.scale.setScalar(1.4); scene.add(s); tail.push(s); }
+  // 命中迸发粒子池(可加性,逐顶点颜色按生命衰减)
+  PNUM=420; partPos=new Float32Array(PNUM*3); partColBase=new Float32Array(PNUM*3);
+  partLife=new Float32Array(PNUM); partVel=new Float32Array(PNUM*3);
+  for(let i=0;i<PNUM;i++) partPos[i*3+1]=99999;
+  const colArr=new Float32Array(PNUM*3);
+  const pgeo=new THREE.BufferGeometry();
+  pgeo.setAttribute('position',new THREE.BufferAttribute(partPos,3));
+  pgeo.setAttribute('color',new THREE.BufferAttribute(colArr,3));
+  particles=new THREE.Points(pgeo,new THREE.PointsMaterial({size:0.22,map:flareTex,vertexColors:true,transparent:true,opacity:0.95,blending:THREE.AdditiveBlending,depthWrite:false}));
+  particles.frustumCulled=false; scene.add(particles);
+  // 背景星点
+  const SN=900,sp=new Float32Array(SN*3);
+  for(let i=0;i<SN;i++){const a=Math.random()*Math.PI*2,r=10+Math.random()*40;
+    sp[i*3]=Math.cos(a)*r;sp[i*3+1]=(Math.random()-0.5)*200;sp[i*3+2]=Math.sin(a)*r-10;}
+  const sg=new THREE.BufferGeometry(); sg.setAttribute('position',new THREE.BufferAttribute(sp,3));
+  scene.add(new THREE.Points(sg,new THREE.PointsMaterial({color:0x33406a,size:0.08,transparent:true,opacity:0.7})));
+  composer=new THREE.EffectComposer(renderer);
+  composer.addPass(new THREE.RenderPass(scene,cam));
+  bloom=new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),0.55,0.45,0.34);
+  composer.addPass(bloom);
+  after=new THREE.AfterimagePass(0.3); composer.addPass(after);
+  addEventListener('resize',()=>{ cam.aspect=innerWidth/innerHeight; cam.updateProjectionMatrix();
+    renderer.setSize(innerWidth,innerHeight); composer.setSize(innerWidth,innerHeight); bloom.setSize(innerWidth,innerHeight); });
+  requestAnimationFrame(loop);
+}
+// 命中时从盘位置炸一簇粒子(环形外飞)
+function emitBurst(x,y,z,col,n,power){
+  for(let k=0;k<n;k++){ const i=partHead; partHead=(partHead+1)%PNUM;
+    partPos[i*3]=x; partPos[i*3+1]=y; partPos[i*3+2]=z;
+    const a=Math.random()*Math.PI*2, b=(Math.random()-0.5)*1.4, sp=(0.5+Math.random()*1.6)*power;
+    partVel[i*3]=Math.cos(a)*Math.cos(b)*sp; partVel[i*3+1]=Math.sin(b)*sp+0.3; partVel[i*3+2]=Math.sin(a)*Math.cos(b)*sp;
+    partLife[i]=1; partColBase[i*3]=col.r; partColBase[i*3+1]=col.g; partColBase[i*3+2]=col.b; }
+}
+// 用谱面铺盘:每个 onset 一个盘,放在光球将经过的 (laneX, -V·t) 处 → 撞击天然准点
+function buildMap(c){
+  pads.forEach(p=>{scene.remove(p.disc);scene.remove(p.ring);});
+  pads=[];
+  const ringGeo=new THREE.RingGeometry(0.5,0.6,48), discGeo=new THREE.CylinderGeometry(0.46,0.46,0.08,40);
+  const rimGeo=new THREE.TorusGeometry(0.5,0.05,12,44);
+  for(let i=0;i<c.onsets.length;i++){
+    const o=c.onsets[i], col=new THREE.Color(LANE_COL[o.lane]);
+    const x=LANE_X[o.lane]+(Math.sin(i*12.9)*0.55), y=-V*o.t, z=Math.sin(i*7.7)*1.3;
+    const disc=new THREE.Mesh(discGeo,new THREE.MeshStandardMaterial({color:col.clone().multiplyScalar(0.1),emissive:col,emissiveIntensity:0.05,roughness:0.32,metalness:0.7}));
+    disc.position.set(x,y,z); disc.rotation.x=Math.PI/2; disc.rotation.z=Math.sin(i*3.1)*0.5;
+    const rim=new THREE.Mesh(rimGeo,new THREE.MeshBasicMaterial({color:col.clone().multiplyScalar(0.5)}));  // 发光边(硬币/钹的金属边)
+    rim.position.copy(disc.position); rim.rotation.copy(disc.rotation); disc.add(rim);
+    const ring=new THREE.Mesh(ringGeo,new THREE.MeshBasicMaterial({color:col.clone().lerp(new THREE.Color(0xffffff),0.5),transparent:true,opacity:0,side:THREE.DoubleSide,blending:THREE.AdditiveBlending,depthWrite:false}));
+    ring.position.copy(disc.position); ring.rotation.copy(disc.rotation); ring.visible=false;
+    scene.add(disc); scene.add(ring);
+    pads.push({o,disc,rim,ring,col,x,y,z,flash:0,ringT:-1,hit:false});
+  }
+  nextHit=0;
+}
+function ballX(t){ // 在相邻盘之间插值,使球横向准点抵达下一个盘
+  if(!pads.length) return 0;
+  if(t<=pads[0].o.t) return pads[0].x;
+  for(let i=1;i<pads.length;i++){ if(t<=pads[i].o.t){ const a=pads[i-1],b=pads[i];
+    const k=(t-a.o.t)/Math.max(1e-3,b.o.t-a.o.t); return a.x+(b.x-a.x)*k; } }
+  return pads[pads.length-1].x;
+}
+let curTime=0;
+function loop(){
+  requestAnimationFrame(loop);
+  const t=audioEl? audioEl.currentTime : curTime;
+  // 命中:currentTime 越过某盘的 onset 时刻 → 触发(确定性,绝不漂移)
+  while(nextHit<pads.length && t>=pads[nextHit].o.t){ const p=pads[nextHit];
+    if(!p.hit){ p.hit=true; p.flash=1+p.o.strength*0.6; p.ringT=0;
+      emitBurst(p.x,p.y,p.z,p.col,9+(p.o.strength*10|0),1+p.o.strength); } nextHit++; }
+  // 倒带处理:时间回退则重置后面的盘
+  if(t<curTime-0.05){ for(let i=0;i<pads.length;i++){ if(pads[i].o.t>t){ pads[i].hit=false; pads[i].flash=0; pads[i].ringT=-1; pads[i].ring.visible=false; } }
+    nextHit=0; while(nextHit<pads.length && pads[nextHit].o.t<=t) nextHit++; }
+  curTime=t;
+  // 球位置:y 锁定时间,x 在盘间插值
+  const by=-V*t, bx=ballX(t);
+  ball.position.set(bx,by,0);
+  const recent=(pads[Math.max(0,nextHit-1)]?.flash)||0;
+  ball.scale.setScalar(1+recent*0.25);
+  ballSpr.material.opacity=0.62+recent*0.22; ballSpr.scale.setScalar(1.7+recent*0.9);
+  // 彗尾:记录历史位置,布到尾巴 sprite(渐隐渐小,克制)
+  tailHist.unshift([bx,by]); if(tailHist.length>TAILN) tailHist.pop();
+  for(let i=0;i<tail.length;i++){ const h=tailHist[i];
+    if(h){ tail[i].position.set(h[0],h[1],0); const fa=1-i/TAILN;
+      tail[i].material.opacity=fa*0.28; tail[i].scale.setScalar(0.2+fa*1.0); } else tail[i].material.opacity=0; }
+  // 相机:跟随球 + 轻微横向摇移与滚转(电影感),不影响垂直同步
+  cam.position.set(bx*0.4+Math.sin(t*0.5)*0.35, by+1.7, 11);
+  cam.lookAt(bx*0.4, by-2.6, 0);
+  cam.rotation.z=Math.sin(t*0.28)*0.02;
+  // 盘:衰减闪光 + 边缘脉冲 + 扩散环
+  for(let i=0;i<pads.length;i++){ const p=pads[i];
+    if(p.flash>0.001){ p.flash*=0.9;
+      p.disc.material.emissiveIntensity=0.05+p.flash*1.1;     // 克制→保留轨道色,不烧白(只有球是白的)
+      p.disc.scale.setScalar(1+p.flash*0.32);
+      p.rim.material.color.copy(p.col).multiplyScalar(0.5+p.flash*2.6);
+    } else if(p.disc.material.emissiveIntensity!==0.05){ p.disc.material.emissiveIntensity=0.05; p.disc.scale.setScalar(1); p.rim.material.color.copy(p.col).multiplyScalar(0.5); }
+    if(p.ringT>=0){ p.ringT+=0.05; const k=p.ringT; p.ring.visible=true;
+      p.ring.scale.setScalar(1+k*2.8); p.ring.material.opacity=Math.max(0,1-k)*0.75;
+      if(k>=1){p.ringT=-1;p.ring.visible=false;} }
+  }
+  // 命中迸发粒子更新(飞行 + 生命衰减着色)
+  const cA=particles.geometry.attributes.color.array;
+  for(let i=0;i<PNUM;i++){ if(partLife[i]>0){ partLife[i]-=0.022; const L=Math.max(0,partLife[i]);
+    partPos[i*3]+=partVel[i*3]*0.05; partPos[i*3+1]+=partVel[i*3+1]*0.05; partPos[i*3+2]+=partVel[i*3+2]*0.05;
+    partVel[i*3+1]-=0.012;                                   // 轻微"重力"
+    cA[i*3]=partColBase[i*3]*L; cA[i*3+1]=partColBase[i*3+1]*L; cA[i*3+2]=partColBase[i*3+2]*L;
+    if(partLife[i]<=0){ partPos[i*3+1]=99999; cA[i*3]=cA[i*3+1]=cA[i*3+2]=0; } } }
+  particles.geometry.attributes.position.needsUpdate=true; particles.geometry.attributes.color.needsUpdate=true;
+  // 整体辉光随命中脉冲
+  bloom.strength=0.36+recent*0.34;
+  if(scene) composer.render();
+  // 进度条/状态
+  if(playing && audioEl){ const d=audioEl.duration||(chart?chart.duration:0);
+    document.getElementById('seekFill').style.width=(t/d*100)+'%';
+    document.getElementById('tt').textContent=fmt(t)+' / '+fmt(d);
+    document.getElementById('bottomNote').textContent=`audio: ${audioEl.paused?'paused':'running'} · t=${t.toFixed(1)} · 谱面 ${chart?chart.onsets.length:0} 拍 · webaudio`;
+  }
+}
+function fmt(s){s=Math.max(0,s|0);return (s/60|0)+':'+String(s%60).padStart(2,'0');}
+
+// ---------- 音频加载 + 分析 + 播放 ----------
+let audioCtx, audioEl, curURL=null;
+const hud=document.getElementById('hud'), prog=document.getElementById('prog'), pf=document.getElementById('pf'), stat=document.getElementById('stat');
+function setStat(s){stat.textContent=s;}
+async function loadAndPlay(url,name){
+  try{
+    document.getElementById('track').textContent='⏳ '+name;
+    hud.classList.remove('gone'); prog.style.display='block'; pf.style.width='8%'; setStat('下载音频…');
+    if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    await audioCtx.resume();
+    const resp=await fetch(url); const arr=await resp.arrayBuffer();
+    pf.style.width='28%'; setStat('解码音频…');
+    const buf=await audioCtx.decodeAudioData(arr.slice(0));
+    pf.style.width='45%'; setStat('分析节奏谱面…(短时 FFT + onset 检测)');
+    // 让进度文字先绘制,再跑同步分析
+    await new Promise(r=>setTimeout(r,40));
+    chart=analyzeSong(buf);
+    pf.style.width='80%'; setStat(`生成地图:${chart.onsets.length} 个节拍点 · BPM≈${chart.bpm||'—'}`);
+    buildMap(chart);
+    // 播放(用 audio 元素,原生 currentTime/seek/pause)
+    if(audioEl){audioEl.pause();} if(curURL && curURL.startsWith('blob:')) URL.revokeObjectURL(curURL);
+    curURL=url; audioEl=new Audio(url); audioEl.loop=true;
+    await new Promise(r=>setTimeout(r,30)); pf.style.width='100%';
+    audioEl.play();
+    playing=true; document.body.classList.add('playing');
+    hud.classList.add('gone');
+    document.getElementById('track').textContent='♪ '+name+' · '+chart.onsets.length+' 拍 · BPM≈'+(chart.bpm||'—');
+    document.getElementById('pp').textContent='⏸';
+  }catch(e){ setStat('出错:'+e.message); prog.style.display='none'; console.error(e); }
+}
+// 文件 / 样曲 / 拖拽
+function playFile(f){ const u=URL.createObjectURL(f); loadAndPlay(u, f.name); }
+document.querySelectorAll('.sample').forEach(b=>b.onclick=()=>loadAndPlay(b.dataset.url,b.dataset.n));
+document.getElementById('file').addEventListener('change',e=>{ if(e.target.files[0]) playFile(e.target.files[0]); });
+addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',e=>{e.preventDefault();const f=[...e.dataTransfer.files].find(f=>f.type.startsWith('audio'));if(f)playFile(f);});
+// 播放控制
+document.getElementById('pp').onclick=()=>{ if(!audioEl)return; if(audioEl.paused){audioEl.play();document.getElementById('pp').textContent='⏸';} else {audioEl.pause();document.getElementById('pp').textContent='▶';} };
+document.getElementById('rs').onclick=()=>{ if(!audioEl)return; audioEl.currentTime=0; };
+document.getElementById('seek').onclick=(e)=>{ if(!audioEl)return; const r=e.currentTarget.getBoundingClientRect();
+  audioEl.currentTime=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))*(audioEl.duration||0); };
+
+initThree();
+</script>
+</body>
+</html>
